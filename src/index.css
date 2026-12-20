@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-oat: #F8F5F0;
+    --surface-white: #FFFFFF;
+    --surface-linen: #EFEAE1;
+    --text-espresso: #2C1E16;
+    --text-walnut: #6B574B;
+    --accent-caramel: #C06C3E;
+    --accent-sage: #4A6B53;
+    --border-hairline: rgba(44, 30, 22, 0.08);
+  }
+
+  * {
+    -webkit-tap-highlight-color: transparent;
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    background-color: #F8F5F0;
+    color: #2C1E16;
+    font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+  }
+}
+
+/* Tactile fine paper / embossed leather grain overlay */
+.grain-overlay {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.055'/%3E%3C/svg%3E");
+}
+
+.card-hairline {
+  border: 1px solid rgba(44, 30, 22, 0.08);
+}
+
+.dark-hairline {
+  border: 1px solid rgba(248, 245, 240, 0.11);
+}
+
+/* Hide scrollbars cleanly for horizontal pill tabs */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Tabular numbers for prices & metrics */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
