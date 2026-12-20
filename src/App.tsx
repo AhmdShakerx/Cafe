@@ -17,7 +17,17 @@ import { PublicCardPage } from './pages/PublicCardPage';
 const HomeRedirect: React.FC = () => {
   const { user, isInitializing } = useAuth();
   if (isInitializing) return null;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) {
+    try {
+      const lastCard = window.localStorage.getItem('qaf_last_card_code')?.trim();
+      if (lastCard) {
+        return <Navigate to={`/card/${encodeURIComponent(lastCard)}`} replace />;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return <Navigate to="/login" replace />;
+  }
   return <Navigate to={user.role === 'owner' ? '/admin' : '/barista'} replace />;
 };
 

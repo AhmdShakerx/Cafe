@@ -94,15 +94,32 @@ export async function subscribeCardToWebPush(cardCode: string): Promise<{
   }
 
   const publicKey = await getVapidPublicKey();
-  const registration = await getRegisteredServiceWorker();
-  await navigator.serviceWorker.ready;
+  await getRegisteredServiceWorker();
+  const readyReg = await navigator.serviceWorker.ready;
 
-  let subscription = await registration.pushManager.getSubscription();
+  const appServerKey = urlBase64ToUint8Array(publicKey) as unknown as BufferSource;
+  let subscription = await readyReg.pushManager.getSubscription();
   if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
-    });
+    try {
+      subscription = await readyReg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appServerKey,
+      });
+    } catch (err: any) {
+      // Recover cleanly on iOS/Android if a stale subscription exists with an old VAPID key
+      if (err?.name === 'InvalidStateError') {
+        const stale = await readyReg.pushManager.getSubscription();
+        if (stale) {
+          await stale.unsubscribe();
+        }
+        subscription = await readyReg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey,
+        });
+      } else {
+        throw err;
+      }
+    }
   }
 
   const json = subscription.toJSON();

@@ -145,6 +145,34 @@ export const PublicCardPage: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!cardCode) return;
+    const cleanCode = cardCode.trim();
+    try {
+      window.localStorage.setItem('qaf_last_card_code', cleanCode);
+    } catch {
+      // ignore storage restrictions
+    }
+
+    // Point iOS/Android PWA manifest to this exact customer card so "Add to Home Screen"
+    // always opens `/card/{cardCode}` instead of `/login`.
+    const dynamicManifestHref = `/api/manifest?card=${encodeURIComponent(cleanCode)}`;
+    let link = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'manifest';
+      document.head.appendChild(link);
+    }
+    link.href = dynamicManifestHref;
+
+    return () => {
+      const current = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
+      if (current) {
+        current.href = '/manifest.webmanifest';
+      }
+    };
+  }, [cardCode]);
+
+  useEffect(() => {
     loadCardData(false);
   }, [loadCardData]);
 

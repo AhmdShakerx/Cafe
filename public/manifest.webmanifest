@@ -2,7 +2,6 @@
   "name": "قاف للقهوة المختصة · كارت الولاء والمنيو",
   "short_name": "قاف للقهوة",
   "description": "بطاقة الولاء الرقمية والمنيو التفاعلي والطلب السريع لـ قاف للقهوة المختصة",
-  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
