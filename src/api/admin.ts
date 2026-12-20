@@ -97,6 +97,47 @@ export async function sendBroadcastNotification(payload: {
   return res.data;
 }
 
+export interface PushPlatformStats {
+  sent: number;
+  failed: number;
+  expired_cleaned: number;
+}
+
+export interface PushDeliveryStats {
+  configured: boolean;
+  total_targeted: number;
+  sent: number;
+  failed: number;
+  expired_cleaned: number;
+  by_platform: {
+    android: PushPlatformStats;
+    ios: PushPlatformStats;
+    desktop: PushPlatformStats;
+    unknown: PushPlatformStats;
+  };
+}
+
+export interface ManualPushResponse {
+  message: string;
+  target: 'customer' | 'inactive' | 'all';
+  customers_matched: number;
+  delivery: PushDeliveryStats;
+}
+
+export async function sendAdminManualPush(payload: {
+  target: 'customer' | 'inactive' | 'all';
+  customer_id?: number | string;
+  card_code?: string;
+  inactive_days?: number;
+  title: string;
+  body: string;
+  url?: string;
+  image?: string | null;
+}): Promise<ManualPushResponse> {
+  const res = await apiClient.post('/admin/notifications/send', payload);
+  return res.data;
+}
+
 // 4. Categories CRUD
 export async function fetchAdminCategories(): Promise<MenuCategory[]> {
   const res = await apiClient.get('/admin/categories');

@@ -19,7 +19,8 @@ import {
   deleteAdminOffer,
   fetchAdminOffers,
   fetchCafeSettings,
-  sendBroadcastNotification,
+  ManualPushResponse,
+  sendAdminManualPush,
   updateAdminOffer,
   updateCafeSettings,
 } from '../../api/admin';
@@ -57,6 +58,8 @@ export const AdminSettingsPage: React.FC = () => {
 
   // Broadcast Push Notification Modal + Live iPhone Lock Screen Preview
   const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastTarget, setBroadcastTarget] = useState<'all' | 'inactive'>('all');
+  const [broadcastInactiveDays, setBroadcastInactiveDays] = useState(14);
   const [broadcastTemplate, setBroadcastTemplate] =
     useState<CafeNotificationTemplateKey>('general_offer');
   const [broadcastOfferTitle, setBroadcastOfferTitle] =
@@ -65,6 +68,7 @@ export const AdminSettingsPage: React.FC = () => {
   const [broadcastBody, setBroadcastBody] = useState('');
   const [broadcastImage, setBroadcastImage] = useState('');
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
+  const [broadcastResult, setBroadcastResult] = useState<ManualPushResponse | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -221,19 +225,23 @@ export const AdminSettingsPage: React.FC = () => {
   const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     setSendingBroadcast(true);
+    setBroadcastResult(null);
     try {
-      const res = await sendBroadcastNotification({
-        template_key: broadcastTemplate,
-        offer_title: broadcastOfferTitle.trim() || undefined,
-        title: broadcastTitle.trim() || undefined,
-        body: broadcastBody.trim() || undefined,
-        image_url: broadcastImage.trim() || null,
+      const finalTitle = broadcastTitle.trim() || renderedBroadcast.title;
+      const finalBody = broadcastBody.trim() || renderedBroadcast.body;
+      const res = await sendAdminManualPush({
+        target: broadcastTarget,
+        inactive_days: broadcastTarget === 'inactive' ? broadcastInactiveDays : undefined,
+        title: finalTitle,
+        body: finalBody,
+        image: broadcastImage.trim() || null,
       });
-      setBroadcastOpen(false);
+      setBroadcastResult(res);
+      const d = res.delivery;
       showToast(
-        'وصل إشعارك لجميع حاملي الكارت ✨',
-        `تم الإرسال إلى ${res.sent_count ?? 'جميع'} كارت نشط عبر المحفظة الرقمية.`,
-        'reward'
+        d.sent > 0 ? 'وصل إشعارك لحاملي الكارت ✨' : 'تم حفظ البث (لا توجد أجهزة مشتركة)',
+        `تم التسليم لـ ${d.sent} جهاز (Android: ${d.by_platform.android.sent} · iPhone: ${d.by_platform.ios.sent} · Desktop: ${d.by_platform.desktop.sent})`,
+        d.sent > 0 ? 'reward' : 'info'
       );
     } catch (err) {
       showToast(
@@ -677,6 +685,49 @@ export const AdminSettingsPage: React.FC = () => {
                   onSubmit={handleSendBroadcast}
                   className="lg:col-span-6 space-y-3.5"
                 >
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBroadcastTarget('all')}
+                      className={`py-2 px-3 rounded-xl text-xs font-extrabold transition ${
+                        broadcastTarget === 'all'
+                          ? 'bg-espresso text-oat'
+                          : 'bg-white text-walnut card-hairline'
+                      }`}
+                    >
+                      كل المشتركين
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBroadcastTarget('inactive')}
+                      className={`py-2 px-3 rounded-xl text-xs font-extrabold transition ${
+                        broadcastTarget === 'inactive'
+                          ? 'bg-espresso text-oat'
+                          : 'bg-white text-walnut card-hairline'
+                      }`}
+                    >
+                      الغائبين (+{broadcastInactiveDays} يوم)
+                    </button>
+                  </div>
+
+                  {broadcastTarget === 'inactive' && (
+                    <div>
+                      <label className="block text-xs font-bold text-espresso mb-1">
+                        عدد أيام الغياب
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={broadcastInactiveDays}
+                        onChange={(e) =>
+                          setBroadcastInactiveDays(Math.max(1, Number(e.target.value) || 14))
+                        }
+                        className="w-full rounded-xl bg-white px-3.5 py-2 text-xs font-num font-bold text-espresso card-hairline"
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-bold text-espresso mb-1.5">
                       اختر القالب الدافئ
@@ -754,6 +805,43 @@ export const AdminSettingsPage: React.FC = () => {
                     />
                   </div>
 
+                  {broadcastResult && (
+                    <div className="rounded-xl bg-white p-3 card-hairline text-[11px] space-y-1.5">
+                      <div className="flex items-center justify-between font-bold text-espresso">
+                        <span>تقرير التسليم ({broadcastResult.customers_matched} عميل):</span>
+                        <span className="font-num text-sage">
+                          وصل {broadcastResult.delivery.sent} · فشل {broadcastResult.delivery.failed}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5 text-center font-num text-[10px]">
+                        <div className="rounded-lg bg-oat py-1">
+                          <span className="text-walnut block">Android</span>
+                          <span className="font-extrabold text-espresso">
+                            {broadcastResult.delivery.by_platform.android.sent}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-oat py-1">
+                          <span className="text-walnut block">iPhone</span>
+                          <span className="font-extrabold text-espresso">
+                            {broadcastResult.delivery.by_platform.ios.sent}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-oat py-1">
+                          <span className="text-walnut block">Desktop</span>
+                          <span className="font-extrabold text-espresso">
+                            {broadcastResult.delivery.by_platform.desktop.sent}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-oat py-1">
+                          <span className="text-walnut block">حُذف</span>
+                          <span className="font-extrabold text-caramel">
+                            {broadcastResult.delivery.expired_cleaned}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     disabled={sendingBroadcast}
@@ -764,7 +852,11 @@ export const AdminSettingsPage: React.FC = () => {
                     ) : (
                       <Send className="w-4 h-4 text-caramel" />
                     )}
-                    <span>إرسال الإشعار لجميع حاملي الكارت</span>
+                    <span>
+                      {broadcastTarget === 'inactive'
+                        ? `إرسال للعملاء الغائبين (+${broadcastInactiveDays} يوم)`
+                        : 'إرسال الإشعار لجميع المشتركين (Android + iPhone)'}
+                    </span>
                   </button>
                 </form>
 

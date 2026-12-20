@@ -1,0 +1,21 @@
+{
+  "name": "قاف للقهوة المختصة · كارت الولاء والمنيو",
+  "short_name": "قاف للقهوة",
+  "description": "بطاقة الولاء الرقمية والمنيو التفاعلي والطلب السريع لـ قاف للقهوة المختصة",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "dir": "rtl",
+  "lang": "ar",
+  "theme_color": "#2C1E16",
+  "background_color": "#F8F5F0",
+  "icons": [
+    {
+      "src": "/icons/cafe-logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

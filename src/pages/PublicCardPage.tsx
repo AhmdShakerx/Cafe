@@ -43,6 +43,7 @@ import {
   GoogleWalletBadgeIcon,
   QafBrandMark,
 } from '../components/BrandIcons';
+import { PushNotificationCard } from '../components/PushNotificationCard';
 import { useToast } from '../context/ToastContext';
 import { MenuItem, PosOrder, PosOrderItemModifiers, PublicCardPayload } from '../types';
 
@@ -695,6 +696,9 @@ export const PublicCardPage: React.FC = () => {
             </button>
           </div>
         )}
+
+        {/* WEB PUSH NOTIFICATIONS (ANDROID + IPHONE PWA) */}
+        <PushNotificationCard cardCode={card.card_code} />
 
         {/* COMPACT WARM ESPRESSO LIVE ORDER TRACKER BANNER (right under Loyalty Card) */}
         <AnimatePresence>

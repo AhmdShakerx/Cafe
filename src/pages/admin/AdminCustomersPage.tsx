@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { QRCodeCanvas } from 'qrcode.react';
 import {
+  BellRing,
   Check,
   Copy,
   Download,
@@ -13,12 +14,15 @@ import {
   QrCode,
   RefreshCw,
   Search,
+  Send,
   UserPlus,
   X,
 } from 'lucide-react';
 import {
   createAdminCustomer,
   fetchAdminCustomers,
+  ManualPushResponse,
+  sendAdminManualPush,
   updateAdminCustomerStatus,
 } from '../../api/admin';
 import { extractApiError } from '../../api/client';
@@ -46,6 +50,51 @@ export const AdminCustomersPage: React.FC = () => {
   const [qrCustomer, setQrCustomer] = useState<CustomerCard | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const qrCanvasWrapperRef = useRef<HTMLDivElement | null>(null);
+
+  // Per-Customer Push Modal
+  const [pushCustomer, setPushCustomer] = useState<CustomerCard | null>(null);
+  const [pushTitle, setPushTitle] = useState('وحشتنا قهوتنا سوا 🤍');
+  const [pushBody, setPushBody] = useState('قهوتك المفضلة مستنياك النهاردة بعرض خاص ليك!');
+  const [pushUrl, setPushUrl] = useState('');
+  const [sendingPush, setSendingPush] = useState(false);
+  const [pushResult, setPushResult] = useState<ManualPushResponse | null>(null);
+
+  const openPushModal = (cust: CustomerCard) => {
+    setPushCustomer(cust);
+    setPushTitle('وحشتنا قهوتنا سوا 🤍');
+    setPushBody(`يا ${cust.name.split(' ')[0]}، قهوتك مستنياك النهاردة في الكافيه ☕`);
+    setPushUrl(`/card/${cust.card_code}`);
+    setPushResult(null);
+  };
+
+  const handleSendCustomerPush = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pushCustomer || !pushTitle.trim() || !pushBody.trim()) return;
+    setSendingPush(true);
+    try {
+      const res = await sendAdminManualPush({
+        target: 'customer',
+        customer_id: pushCustomer.id,
+        card_code: pushCustomer.card_code,
+        title: pushTitle.trim(),
+        body: pushBody.trim(),
+        url: pushUrl.trim() || `/card/${pushCustomer.card_code}`,
+      });
+      setPushResult(res);
+      const d = res.delivery;
+      showToast(
+        d.sent > 0 ? 'تم إرسال الإشعار للعميل ✨' : 'لا توجد أجهزة مفعّلة لهذا العميل',
+        d.sent > 0
+          ? `وصلت لـ ${d.sent} جهاز (Android: ${d.by_platform.android.sent} · iPhone: ${d.by_platform.ios.sent})`
+          : 'اطلب من العميل تفعيل الإشعارات من صفحة الكارت أولاً.',
+        d.sent > 0 ? 'success' : 'info'
+      );
+    } catch (err) {
+      showToast('تعذّر إرسال الإشعار', extractApiError(err), 'error');
+    } finally {
+      setSendingPush(false);
+    }
+  };
 
   const loadCustomers = useCallback(async () => {
     setLoading(true);
@@ -345,6 +394,16 @@ export const AdminCustomersPage: React.FC = () => {
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
+                            onClick={() => openPushModal(cust)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-caramel-soft text-caramel text-[11px] font-bold hover:bg-caramel hover:text-oat transition"
+                            title="إرسال إشعار فوري للعميل"
+                          >
+                            <BellRing className="w-3.5 h-3.5" />
+                            <span>إشعار</span>
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => setQrCustomer(cust)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-espresso text-oat text-[11px] font-bold hover:bg-espresso-light transition"
                           >
@@ -567,6 +626,133 @@ export const AdminCustomersPage: React.FC = () => {
                   <span>فتح الكارت</span>
                 </Link>
               </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* SEND DIRECT PUSH NOTIFICATION TO CUSTOMER MODAL */}
+      <AnimatePresence>
+        {pushCustomer && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setPushCustomer(null)}
+            className="fixed inset-0 z-50 bg-espresso/55 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, y: 14, opacity: 0 }}
+              animate={{ scale: 1, y: 0, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-[24px] bg-oat p-5 sm:p-6 card-hairline shadow-2xl"
+            >
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <span className="text-[11px] font-bold text-caramel">
+                    Web Push (Android + iPhone)
+                  </span>
+                  <h3 className="text-base font-extrabold text-espresso">
+                    إرسال إشعار إلى {pushCustomer.name}
+                  </h3>
+                  <p className="text-[11px] font-num text-walnut">
+                    {pushCustomer.card_code}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPushCustomer(null)}
+                  className="w-8 h-8 rounded-full bg-linen text-walnut hover:text-espresso flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSendCustomerPush} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-espresso mb-1">
+                    عنوان الإشعار *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pushTitle}
+                    onChange={(e) => setPushTitle(e.target.value)}
+                    className="w-full rounded-xl bg-white px-3.5 py-2.5 text-xs font-bold text-espresso card-hairline"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-espresso mb-1">
+                    نص الإشعار *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={pushBody}
+                    onChange={(e) => setPushBody(e.target.value)}
+                    className="w-full rounded-xl bg-white px-3.5 py-2 text-xs text-espresso card-hairline resize-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-espresso mb-1">
+                    رابط الفتح عند الضغط (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={pushUrl}
+                    onChange={(e) => setPushUrl(e.target.value)}
+                    className="w-full rounded-xl bg-white px-3.5 py-2 text-xs font-num text-espresso card-hairline text-left"
+                  />
+                </div>
+
+                {pushResult && (
+                  <div className="rounded-xl bg-white p-3 card-hairline text-[11px] space-y-1.5">
+                    <div className="flex items-center justify-between font-bold text-espresso">
+                      <span>نتيجة الإرسال:</span>
+                      <span className="font-num text-sage">
+                        نجح {pushResult.delivery.sent} / فشل {pushResult.delivery.failed}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-center font-num text-[10.5px]">
+                      <div className="rounded-lg bg-oat px-2 py-1">
+                        <span className="text-walnut block">Android</span>
+                        <span className="font-extrabold text-espresso">
+                          {pushResult.delivery.by_platform.android.sent}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-oat px-2 py-1">
+                        <span className="text-walnut block">iPhone</span>
+                        <span className="font-extrabold text-espresso">
+                          {pushResult.delivery.by_platform.ios.sent}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-oat px-2 py-1">
+                        <span className="text-walnut block">منتهي/حُذف</span>
+                        <span className="font-extrabold text-caramel">
+                          {pushResult.delivery.expired_cleaned}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={sendingPush}
+                  className="w-full py-3 rounded-2xl bg-espresso hover:bg-espresso-light disabled:opacity-60 text-oat text-xs font-extrabold flex items-center justify-center gap-2 transition"
+                >
+                  {sendingPush ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-caramel" />
+                  ) : (
+                    <Send className="w-4 h-4 text-caramel" />
+                  )}
+                  <span>إرسال الإشعار الآن</span>
+                </button>
+              </form>
             </motion.div>
           </motion.div>
         )}
