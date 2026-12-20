@@ -1,4 +1,5 @@
 import { apiClient, unwrapResource } from '../api/client';
+import { PWA_ASSETS } from '../config/pwaAssets';
 
 export type DevicePlatform = 'android' | 'ios' | 'desktop' | 'unknown';
 
@@ -60,15 +61,18 @@ export async function getVapidPublicKey(): Promise<string> {
 }
 
 export async function getRegisteredServiceWorker(): Promise<ServiceWorkerRegistration> {
-  const existing = await navigator.serviceWorker.getRegistration('/sw.js');
-  if (existing) return existing;
-  return navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  const existing = await navigator.serviceWorker.getRegistration(PWA_ASSETS.SERVICE_WORKER_PATH);
+  if (existing) {
+    existing.update().catch(() => {});
+    return existing;
+  }
+  return navigator.serviceWorker.register(PWA_ASSETS.SERVICE_WORKER_PATH, { scope: '/' });
 }
 
 export async function getCurrentPushSubscription(): Promise<PushSubscription | null> {
   if (!isWebPushSupported()) return null;
   try {
-    const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+    const reg = await navigator.serviceWorker.getRegistration(PWA_ASSETS.SERVICE_WORKER_PATH);
     if (!reg) return null;
     return await reg.pushManager.getSubscription();
   } catch {
