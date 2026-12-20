@@ -17,6 +17,7 @@ final class CafeNotificationTemplates
     public const WIN_BACK = 'win_back';
     public const NEAR_CAFE = 'near_cafe';
     public const GENERAL_OFFER = 'general_offer';
+    public const ORDER_READY = 'order_ready';
 
     /**
      * All 7 curated Arabic RTL lock-screen templates.
@@ -74,6 +75,13 @@ final class CafeNotificationTemplates
                 'title' => 'حاجة جديدة هتدوقها ✨',
                 'body' => 'نزلنا {offerTitle} اليوم. افتح كارتك وشوف المنيو!',
                 'supports_image' => true,
+            ],
+            self::ORDER_READY => [
+                'key' => self::ORDER_READY,
+                'label' => 'الطلب جاهز للاستلام على البار',
+                'title' => 'طلبك جاهز ☕',
+                'body' => 'مشروبك مستنيك على البار الآن، بالهنا والشفا!',
+                'supports_image' => false,
             ],
         ];
     }

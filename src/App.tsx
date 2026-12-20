@@ -8,6 +8,7 @@ import { AdminInactiveCustomersPage } from './pages/admin/AdminInactiveCustomers
 import { AdminLayout } from './pages/admin/AdminLayout';
 import { AdminMenuPage } from './pages/admin/AdminMenuPage';
 import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
+import { AdminSalesPage } from './pages/admin/AdminSalesPage';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
 import { BaristaPage } from './pages/BaristaPage';
 import { LoginPage } from './pages/LoginPage';
@@ -55,6 +56,7 @@ export const App: React.FC = () => {
               }
             >
               <Route index element={<AdminOverviewPage />} />
+              <Route path="sales" element={<AdminSalesPage />} />
               <Route path="customers" element={<AdminCustomersPage />} />
               <Route
                 path="customers/inactive"

@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const STORAGE_DIR = path.join(__dirname, 'storage', 'menu');
+export const STORAGE_PAYMENTS_DIR = path.join(__dirname, 'storage', 'payments');
 fs.mkdirSync(STORAGE_DIR, { recursive: true });
+fs.mkdirSync(STORAGE_PAYMENTS_DIR, { recursive: true });
 
 const DB_PATH = path.join(__dirname, 'database.sqlite');
 export const db = new DatabaseSync(DB_PATH);
@@ -55,7 +57,11 @@ db.exec(`
     winback_default_message TEXT NOT NULL,
     google_wallet_enabled INTEGER NOT NULL DEFAULT 1,
     google_wallet_issuer_id TEXT,
-    google_wallet_class_id TEXT
+    google_wallet_class_id TEXT,
+    tax_enabled INTEGER NOT NULL DEFAULT 0,
+    tax_rate REAL NOT NULL DEFAULT 14,
+    instapay_handle TEXT DEFAULT 'qaf.coffee@instapay',
+    wallet_number TEXT DEFAULT '01004829130'
   );
 
   CREATE TABLE IF NOT EXISTS categories (
@@ -137,7 +143,151 @@ db.exec(`
     message TEXT,
     sent_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_number TEXT UNIQUE,
+    order_number TEXT UNIQUE,
+    source TEXT NOT NULL DEFAULT 'barista_pos',
+    customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+    card_code TEXT,
+    customer_name TEXT,
+    barista_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    barista_name TEXT NOT NULL DEFAULT '',
+    order_type TEXT NOT NULL DEFAULT 'takeaway',
+    table_number TEXT,
+    client_pickup_note TEXT,
+    accepted_at TEXT,
+    ready_at TEXT,
+    subtotal REAL NOT NULL DEFAULT 0,
+    discount_code TEXT,
+    discount_amount REAL NOT NULL DEFAULT 0,
+    service_amount REAL NOT NULL DEFAULT 0,
+    tax_amount REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL DEFAULT 0,
+    payment_method TEXT NOT NULL DEFAULT 'cash',
+    payment_proof_url TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    refund_reason TEXT,
+    refunded_at TEXT,
+    refunded_by TEXT,
+    free_reward_applied INTEGER NOT NULL DEFAULT 0,
+    stamps_before INTEGER,
+    stamps_after INTEGER,
+    stamps_target INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    menu_item_id INTEGER REFERENCES menu_items(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    unit_price REAL NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    modifiers_json TEXT,
+    modifiers_extra REAL NOT NULL DEFAULT 0,
+    is_free_reward INTEGER NOT NULL DEFAULT 0,
+    line_total REAL NOT NULL DEFAULT 0
+  );
 `);
+
+// Safe idempotent migration for existing SQLite `orders` table (rebuilds if old CHECK constraint blocks new statuses)
+try {
+  const tableDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'")
+    .get();
+  const hasNewCols =
+    tableDef?.sql?.includes('client_pickup_note') &&
+    !tableDef?.sql?.includes("CHECK(status IN ('completed'");
+
+  if (tableDef?.sql && !hasNewCols) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec(`
+      CREATE TABLE orders_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        invoice_number TEXT UNIQUE,
+        order_number TEXT UNIQUE,
+        source TEXT NOT NULL DEFAULT 'barista_pos',
+        customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+        card_code TEXT,
+        customer_name TEXT,
+        barista_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        barista_name TEXT NOT NULL DEFAULT '',
+        order_type TEXT NOT NULL DEFAULT 'takeaway',
+        table_number TEXT,
+        client_pickup_note TEXT,
+        accepted_at TEXT,
+        ready_at TEXT,
+        subtotal REAL NOT NULL DEFAULT 0,
+        discount_code TEXT,
+        discount_amount REAL NOT NULL DEFAULT 0,
+        service_amount REAL NOT NULL DEFAULT 0,
+        tax_amount REAL NOT NULL DEFAULT 0,
+        total REAL NOT NULL DEFAULT 0,
+        payment_method TEXT NOT NULL DEFAULT 'cash',
+        status TEXT NOT NULL DEFAULT 'open',
+        refund_reason TEXT,
+        refunded_at TEXT,
+        refunded_by TEXT,
+        free_reward_applied INTEGER NOT NULL DEFAULT 0,
+        stamps_before INTEGER,
+        stamps_after INTEGER,
+        stamps_target INTEGER,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO orders_new (
+        id, invoice_number, order_number, source, customer_id, card_code, customer_name,
+        barista_id, barista_name, order_type, table_number, subtotal, discount_code,
+        discount_amount, service_amount, tax_amount, total, payment_method, status,
+        refund_reason, refunded_at, refunded_by, free_reward_applied,
+        stamps_before, stamps_after, stamps_target, created_at
+      )
+      SELECT
+        id, invoice_number, invoice_number, 'barista_pos', customer_id, card_code, customer_name,
+        barista_id, barista_name, order_type, table_number, subtotal, discount_code,
+        discount_amount, service_amount, tax_amount, total, payment_method,
+        CASE WHEN status = 'completed' THEN 'paid' ELSE status END,
+        refund_reason, refunded_at, refunded_by, free_reward_applied,
+        stamps_before, stamps_after, stamps_target, created_at
+      FROM orders;
+      DROP TABLE orders;
+      ALTER TABLE orders_new RENAME TO orders;
+    `);
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+} catch (migErr) {
+  console.error('Orders table migration warning:', migErr.message);
+}
+
+// Ensure `tax_enabled` and `tax_rate` columns exist on existing `settings` table
+try {
+  const cols = db.prepare('PRAGMA table_info(settings)').all().map((c) => c.name);
+  if (!cols.includes('tax_enabled')) {
+    db.exec('ALTER TABLE settings ADD COLUMN tax_enabled INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!cols.includes('tax_rate')) {
+    db.exec('ALTER TABLE settings ADD COLUMN tax_rate REAL NOT NULL DEFAULT 14;');
+  }
+  if (!cols.includes('instapay_handle')) {
+    db.exec("ALTER TABLE settings ADD COLUMN instapay_handle TEXT DEFAULT 'qaf.coffee@instapay';");
+  }
+  if (!cols.includes('wallet_number')) {
+    db.exec("ALTER TABLE settings ADD COLUMN wallet_number TEXT DEFAULT '01004829130';");
+  }
+} catch (taxMigErr) {
+  console.error('Settings tax migration warning:', taxMigErr.message);
+}
+
+// Ensure `payment_proof_url` column exists on `orders`
+try {
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  if (!orderCols.includes('payment_proof_url')) {
+    db.exec('ALTER TABLE orders ADD COLUMN payment_proof_url TEXT;');
+  }
+} catch (payMigErr) {
+  console.error('Orders payment_proof_url migration warning:', payMigErr.message);
+}
 
 function isoDaysAgo(days, hour = 10) {
   const d = new Date();

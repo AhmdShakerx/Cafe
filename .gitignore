@@ -16,7 +16,8 @@ backend/database.sqlite-shm
 backend/database.sqlite-wal
 backend/storage/
 
-# Logs & OS files
+# Logs, archives & OS files
 *.log
+*.zip
 .DS_Store
 Thumbs.db

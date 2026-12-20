@@ -53,6 +53,13 @@ export const NOTIFICATION_TEMPLATES = {
     body: 'نزلنا {offerTitle} اليوم. افتح كارتك وشوف المنيو!',
     supports_image: true,
   },
+  order_ready: {
+    key: 'order_ready',
+    label: 'الطلب جاهز للاستلام على البار',
+    title: 'طلبك جاهز ☕',
+    body: 'مشروبك مستنيك على البار الآن، بالهنا والشفا!',
+    supports_image: false,
+  },
 };
 
 export function resolveStampTemplateKey(stampsCount, stampsTarget = 10) {

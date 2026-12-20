@@ -104,6 +104,10 @@ export interface CafeSettings {
   google_wallet_enabled: boolean;
   google_wallet_issuer_id?: string;
   google_wallet_class_id?: string;
+  tax_enabled: boolean;
+  tax_rate: number;
+  instapay_handle?: string;
+  wallet_number?: string;
 }
 
 export interface DashboardPeakHourPoint {
@@ -145,8 +149,130 @@ export interface PublicCardPayload {
     stamps_target: number;
     reward_title: string;
     google_wallet_enabled: boolean;
+    tax_enabled?: boolean;
+    tax_rate?: number;
+    instapay_handle?: string;
+    wallet_number?: string;
   };
   categories: MenuCategory[];
   menu_items: MenuItem[];
   offers: CafeOffer[];
+}
+
+export type PosOrderType = 'takeaway' | 'hall' | 'dine_in' | 'pickup' | 'table';
+export type PosPaymentMethod = 'cash' | 'card' | 'instapay' | 'wallet';
+export type PosOrderSource = 'barista_pos' | 'client_card';
+export type PosOrderStatus =
+  | 'open'
+  | 'pending_barista'
+  | 'preparing'
+  | 'ready'
+  | 'paid'
+  | 'completed'
+  | 'refunded'
+  | 'cancelled';
+
+export interface PosOrderItemModifiers {
+  size?: string | null;
+  milk?: string | null;
+  sugar?: string | null;
+  extra_shot?: boolean;
+  notes?: string | null;
+}
+
+export interface PosOrderItem {
+  id: number | string;
+  menu_item_id: number | string | null;
+  name: string;
+  unit_price: number;
+  quantity: number;
+  modifiers: PosOrderItemModifiers;
+  modifiers_extra: number;
+  is_free_reward: boolean;
+  line_total: number;
+}
+
+export interface PosOrder {
+  id: number | string;
+  invoice_number: string;
+  order_number?: string;
+  source?: PosOrderSource;
+  cafe_name: string;
+  branch_name?: string;
+  customer_id?: number | string | null;
+  card_code?: string | null;
+  customer_name?: string | null;
+  customer_stamps_count?: number | null;
+  customer_stamps_target?: number | null;
+  barista_name: string;
+  order_type: PosOrderType;
+  table_number?: string | null;
+  table_label?: string | null;
+  client_pickup_note?: string | null;
+  accepted_at?: string | null;
+  ready_at?: string | null;
+  subtotal: number;
+  discount_code?: string | null;
+  discount_amount: number;
+  service_amount: number;
+  tax_amount: number;
+  total: number;
+  payment_method: PosPaymentMethod;
+  payment_proof_url?: string | null;
+  status: PosOrderStatus;
+  refund_reason?: string | null;
+  refunded_at?: string | null;
+  refunded_by?: string | null;
+  free_reward_applied: boolean;
+  stamps_before?: number | null;
+  stamps_after?: number | null;
+  stamps_target?: number | null;
+  created_at: string;
+  items: PosOrderItem[];
+}
+
+export interface PosCreateOrderItemInput {
+  menu_item_id: number | string;
+  quantity: number;
+  size_label?: string | null;
+  size_price_delta?: number;
+  milk?: string | null;
+  sugar?: string | null;
+  extra_shot?: boolean;
+  notes?: string | null;
+}
+
+export interface PosCreateOrderPayload {
+  card_code?: string | null;
+  order_type: PosOrderType;
+  table_number?: string | null;
+  items: PosCreateOrderItemInput[];
+  discount_code?: string | null;
+  discount_amount?: number;
+  payment_method: PosPaymentMethod;
+  apply_free_reward?: boolean;
+}
+
+export interface PaymentMethodSplit {
+  method: PosPaymentMethod;
+  count: number;
+  amount: number;
+  percentage: number;
+}
+
+export interface AdminSalesReport {
+  range: string;
+  summary: {
+    daily_revenue: number;
+    refunded_total: number;
+    order_count: number;
+    refunded_count: number;
+    average_order_value: number;
+    redeemed_free_drinks: number;
+    tax_collected: number;
+    service_collected: number;
+    discounts_total: number;
+  };
+  payment_split: PaymentMethodSplit[];
+  orders: PosOrder[];
 }

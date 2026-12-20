@@ -1,4 +1,4 @@
-import { PublicCardPayload } from '../types';
+import { PosOrder, PosOrderItemModifiers, PublicCardPayload } from '../types';
 import { apiClient, unwrapResource } from './client';
 import {
   extractArray,
@@ -70,4 +70,50 @@ export async function requestGoogleWalletPassUrl(cardCode: string): Promise<stri
     const data = unwrapResource<Record<string, any>>(res.data);
     return String(data?.save_url ?? data?.url ?? data?.google_wallet_url ?? '');
   }
+}
+
+export async function createPublicCardOrder(
+  cardCode: string,
+  payload: {
+    items: Array<{
+      menu_item_id: number | string;
+      quantity: number;
+      modifiers_json: PosOrderItemModifiers;
+    }>;
+    order_type: 'takeaway' | 'hall';
+    payment_method: 'cash' | 'instapay' | 'wallet';
+    payment_screenshot?: File | null;
+    redeem_free_reward?: boolean;
+    notes?: string | null;
+  }
+): Promise<PosOrder> {
+  const cleanCode = encodeURIComponent(cardCode.trim());
+
+  const formData = new FormData();
+  formData.append('items', JSON.stringify(payload.items));
+  formData.append('order_type', payload.order_type);
+  formData.append('payment_method', payload.payment_method);
+  formData.append('redeem_free_reward', payload.redeem_free_reward ? '1' : '0');
+  if (payload.notes) {
+    formData.append('notes', payload.notes);
+  }
+  if (payload.payment_screenshot) {
+    formData.append('payment_screenshot', payload.payment_screenshot);
+  }
+
+  const res = await apiClient.post(`/cards/${cleanCode}/orders`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  if (res.status !== 200 && res.status !== 201) {
+    throw new Error('لم يتم تأكيد إنشاء الطلب من الخادم.');
+  }
+  return unwrapResource<PosOrder>(res.data);
+}
+
+export async function fetchPublicCardActiveOrders(
+  cardCode: string
+): Promise<PosOrder[]> {
+  const cleanCode = encodeURIComponent(cardCode.trim());
+  const res = await apiClient.get(`/cards/${cleanCode}/orders/active`);
+  return extractArray<PosOrder>(res.data);
 }

@@ -4,7 +4,7 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, STORAGE_DIR, verifyPassword } from './db.mjs';
+import { db, STORAGE_DIR, STORAGE_PAYMENTS_DIR, verifyPassword } from './db.mjs';
 import {
   buildNotificationPayloads,
   NOTIFICATION_TEMPLATES,
@@ -12,7 +12,7 @@ import {
 } from './notificationTemplates.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.API_PORT || 8000);
+const PORT = Number(process.env.PORT || process.env.API_PORT || 8000);
 
 const app = express();
 
@@ -20,6 +20,8 @@ app.use(
   cors({
     origin: true,
     credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   })
 );
 app.use(express.json());
@@ -40,6 +42,18 @@ const upload = multer({
   limits: { fileSize: 8 * 1024 * 1024 },
 });
 
+// Multer storage for online payment screenshots
+const uploadPaymentProof = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, STORAGE_PAYMENTS_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '.jpg') || '.jpg';
+      cb(null, `pay-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
 // Helpers
 function getSettings() {
   return db.prepare('SELECT * FROM settings WHERE id = 1').get();
@@ -57,7 +71,24 @@ function formatSettings(row) {
     google_wallet_enabled: Boolean(row.google_wallet_enabled),
     google_wallet_issuer_id: row.google_wallet_issuer_id || '',
     google_wallet_class_id: row.google_wallet_class_id || '',
+    tax_enabled: Boolean(row.tax_enabled),
+    tax_rate: Number(row.tax_rate ?? 14),
+    instapay_handle: row.instapay_handle || 'qaf.coffee@instapay',
+    wallet_number: row.wallet_number || '01004829130',
   };
+}
+
+function normalizeOrderType(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'hall' || val === 'dine_in' || val === 'table') return 'hall';
+  return 'takeaway';
+}
+
+function calculateTax(taxableBase, settings) {
+  const enabled = Boolean(settings?.tax_enabled);
+  const rate = Math.max(0, Number(settings?.tax_rate ?? 0));
+  if (!enabled || rate <= 0) return 0;
+  return Number((taxableBase * (rate / 100)).toFixed(2));
 }
 
 function formatMenuItem(row) {
@@ -948,7 +979,8 @@ api.put('/admin/settings', requireAuth(['owner']), (req, res) => {
     `UPDATE settings
      SET cafe_name = ?, cafe_name_en = ?, branch_name = ?, stamps_target = ?,
          reward_title = ?, inactivity_days = ?, winback_default_message = ?,
-         google_wallet_enabled = ?, google_wallet_issuer_id = ?, google_wallet_class_id = ?
+         google_wallet_enabled = ?, google_wallet_issuer_id = ?, google_wallet_class_id = ?,
+         tax_enabled = ?, tax_rate = ?
      WHERE id = 1`
   ).run(
     req.body?.cafe_name ?? current.cafe_name,
@@ -964,7 +996,15 @@ api.put('/admin/settings', requireAuth(['owner']), (req, res) => {
         : 0
       : current.google_wallet_enabled,
     req.body?.google_wallet_issuer_id ?? current.google_wallet_issuer_id,
-    req.body?.google_wallet_class_id ?? current.google_wallet_class_id
+    req.body?.google_wallet_class_id ?? current.google_wallet_class_id,
+    req.body?.tax_enabled !== undefined
+      ? req.body.tax_enabled
+        ? 1
+        : 0
+      : current.tax_enabled,
+    req.body?.tax_rate !== undefined
+      ? Math.max(0, Math.min(50, Number(req.body.tax_rate) || 0))
+      : Number(current.tax_rate ?? 14)
   );
   return res.json({ data: formatSettings(getSettings()) });
 });
@@ -1059,7 +1099,6 @@ api.post(
     });
   }
 );
-
 api.post(
   '/barista/cards/:cardCode/redeem',
   requireAuth(['barista', 'owner']),
@@ -1127,6 +1166,1098 @@ api.post(
 );
 
 // ============================================================================
+// 4B. BARISTA POS MENU, CHECKOUT & INVOICING + ADMIN SALES / Z-REPORT
+// ============================================================================
+function formatOrderRecord(orderRow) {
+  const settings = getSettings();
+  const itemRows = db
+    .prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC')
+    .all(orderRow.id);
+
+  let customerStamps = null;
+  let customerStampsTarget = Number(settings?.stamps_target || 10);
+  if (orderRow.customer_id) {
+    const cRow = db
+      .prepare('SELECT stamps_count FROM customers WHERE id = ?')
+      .get(orderRow.customer_id);
+    if (cRow) {
+      customerStamps = Number(cRow.stamps_count);
+    }
+  }
+
+  return {
+    id: orderRow.id,
+    invoice_number: orderRow.invoice_number || orderRow.order_number || `ORD-${orderRow.id}`,
+    order_number: orderRow.order_number || orderRow.invoice_number || `ORD-${orderRow.id}`,
+    source: orderRow.source || 'barista_pos',
+    cafe_name: settings?.cafe_name || 'قاف للقهوة المختصة',
+    branch_name: settings?.branch_name || '',
+    customer_id: orderRow.customer_id,
+    card_code: orderRow.card_code,
+    customer_name: orderRow.customer_name,
+    customer_stamps_count: customerStamps,
+    customer_stamps_target: customerStampsTarget,
+    barista_name: orderRow.barista_name || 'في انتظار الباريستا',
+    order_type: orderRow.order_type,
+    table_number: orderRow.table_number,
+    table_label: orderRow.table_number,
+    client_pickup_note: orderRow.client_pickup_note || null,
+    accepted_at: orderRow.accepted_at || null,
+    ready_at: orderRow.ready_at || null,
+    subtotal: Number(orderRow.subtotal),
+    discount_code: orderRow.discount_code,
+    discount_amount: Number(orderRow.discount_amount),
+    service_amount: Number(orderRow.service_amount),
+    tax_amount: Number(orderRow.tax_amount),
+    total: Number(orderRow.total),
+    payment_method: orderRow.payment_method,
+    payment_proof_url: orderRow.payment_proof_url || null,
+    status: orderRow.status,
+    refund_reason: orderRow.refund_reason,
+    refunded_at: orderRow.refunded_at,
+    refunded_by: orderRow.refunded_by,
+    free_reward_applied: Boolean(orderRow.free_reward_applied),
+    stamps_before:
+      orderRow.stamps_before !== null && orderRow.stamps_before !== undefined
+        ? Number(orderRow.stamps_before)
+        : null,
+    stamps_after:
+      orderRow.stamps_after !== null && orderRow.stamps_after !== undefined
+        ? Number(orderRow.stamps_after)
+        : null,
+    stamps_target:
+      orderRow.stamps_target !== null && orderRow.stamps_target !== undefined
+        ? Number(orderRow.stamps_target)
+        : customerStampsTarget,
+    created_at: orderRow.created_at,
+    items: itemRows.map((it) => {
+      let modifiers = {};
+      if (it.modifiers_json) {
+        try {
+          modifiers = JSON.parse(it.modifiers_json);
+        } catch {
+          modifiers = {};
+        }
+      }
+      return {
+        id: it.id,
+        menu_item_id: it.menu_item_id,
+        name: it.name,
+        unit_price: Number(it.unit_price),
+        quantity: Number(it.quantity),
+        modifiers,
+        modifiers_extra: Number(it.modifiers_extra),
+        is_free_reward: Boolean(it.is_free_reward),
+        line_total: Number(it.line_total),
+      };
+    }),
+  };
+}
+
+api.get('/barista/menu', requireAuth(['barista', 'owner']), (_req, res) => {
+  const settings = getSettings();
+  const categories = db
+    .prepare(
+      'SELECT * FROM categories WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
+    )
+    .all()
+    .map((c) => ({ ...c, is_active: Boolean(c.is_active) }));
+
+  const menu_items = db
+    .prepare(
+      `SELECT m.*, c.name as category_name
+       FROM menu_items m
+       LEFT JOIN categories c ON c.id = m.category_id
+       WHERE m.is_available = 1
+       ORDER BY m.id ASC`
+    )
+    .all()
+    .map(formatMenuItem);
+
+  return res.json({
+    data: {
+      categories,
+      menu_items,
+      tax_enabled: Boolean(settings?.tax_enabled),
+      tax_rate: Number(settings?.tax_rate ?? 14),
+    },
+  });
+});
+
+api.post('/barista/orders', requireAuth(['barista', 'owner']), (req, res) => {
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (rawItems.length === 0) {
+    return res.status(422).json({
+      message: 'لا يمكن إصدار فاتورة فارغة، أضف صنفاً واحداً على الأقل.',
+    });
+  }
+
+  const orderType = normalizeOrderType(req.body?.order_type);
+  const tableNumber = null;
+  const paymentMethod = ['cash', 'card', 'instapay', 'wallet'].includes(
+    req.body?.payment_method
+  )
+    ? req.body.payment_method
+    : 'cash';
+
+  const cardCodeInput = req.body?.card_code
+    ? String(req.body.card_code).trim()
+    : null;
+  const applyFreeReward = Boolean(req.body?.apply_free_reward);
+  const discountCode = req.body?.discount_code
+    ? String(req.body.discount_code).trim().toUpperCase()
+    : null;
+  const manualDiscountAmount = Math.max(0, Number(req.body?.discount_amount || 0));
+
+  const settings = getSettings();
+  const stampsTarget = Number(settings?.stamps_target || 10);
+
+  let customer = null;
+  if (cardCodeInput) {
+    customer = db
+      .prepare('SELECT * FROM customers WHERE UPPER(card_code) = UPPER(?)')
+      .get(cardCodeInput);
+    if (!customer) {
+      return res.status(404).json({
+        message: `لم يتم العثور على كارت الولاء (${cardCodeInput}).`,
+      });
+    }
+    if (customer.status !== 'active') {
+      return res.status(422).json({ message: 'هذا الكارت موقوف حالياً.' });
+    }
+  }
+
+  const canApplyFree =
+    applyFreeReward && customer && Number(customer.stamps_count) >= stampsTarget;
+
+  if (applyFreeReward && !canApplyFree) {
+    return res.status(422).json({
+      message: `العميل غير مؤهل لصرف المشروب المجاني بعد (يتطلب ${stampsTarget} أختام).`,
+    });
+  }
+
+  // Authoritatively look up every item price from DB
+  const resolvedLines = [];
+  for (const line of rawItems) {
+    const dbItem = db
+      .prepare('SELECT * FROM menu_items WHERE id = ?')
+      .get(Number(line.menu_item_id));
+    if (!dbItem) {
+      return res.status(422).json({ message: 'أحد الأصناف المختارة غير موجود.' });
+    }
+    const qty = Math.max(1, Math.min(50, Number(line.quantity || 1)));
+    const milkExtra =
+      line.milk === 'حليب شوفان باريستا (Oat)' || line.milk === 'حليب لوز محمّص'
+        ? 25
+        : 0;
+    const shotExtra = line.extra_shot ? 25 : 0;
+    const sizeExtra = Math.max(0, Number(line.size_price_delta || 0));
+    const modifiersExtra = milkExtra + shotExtra + sizeExtra;
+    const unitPrice = Number(dbItem.price);
+
+    resolvedLines.push({
+      menu_item_id: dbItem.id,
+      name: dbItem.name,
+      is_drink: Boolean(dbItem.is_drink),
+      unit_price: unitPrice,
+      quantity: qty,
+      modifiers: {
+        size: line.size_label || null,
+        milk: line.milk || null,
+        sugar: line.sugar || null,
+        extra_shot: Boolean(line.extra_shot),
+        notes: line.notes ? String(line.notes).trim() : null,
+      },
+      modifiers_extra: modifiersExtra,
+      is_free_reward: false,
+      line_total: (unitPrice + modifiersExtra) * qty,
+    });
+  }
+
+  // Apply 11th Free Reward to 1 unit of the highest-priced drink (or first item)
+  let freeRewardApplied = false;
+  if (canApplyFree && resolvedLines.length > 0) {
+    let targetIdx = resolvedLines.findIndex((l) => l.is_drink);
+    if (targetIdx === -1) targetIdx = 0;
+
+    // Pick highest unit price among drinks
+    for (let i = 0; i < resolvedLines.length; i++) {
+      if (
+        resolvedLines[i].is_drink &&
+        resolvedLines[i].unit_price > resolvedLines[targetIdx].unit_price
+      ) {
+        targetIdx = i;
+      }
+    }
+
+    const chosen = resolvedLines[targetIdx];
+    if (chosen.quantity === 1) {
+      chosen.is_free_reward = true;
+      chosen.line_total = 0;
+    } else {
+      chosen.quantity -= 1;
+      chosen.line_total = (chosen.unit_price + chosen.modifiers_extra) * chosen.quantity;
+      resolvedLines.splice(targetIdx + 1, 0, {
+        ...chosen,
+        quantity: 1,
+        is_free_reward: true,
+        line_total: 0,
+      });
+    }
+    freeRewardApplied = true;
+  }
+
+  const subtotal = Number(
+    resolvedLines.reduce((sum, l) => sum + l.line_total, 0).toFixed(2)
+  );
+
+  // Promo code or manual discount
+  let discountAmount = manualDiscountAmount;
+  if (discountCode === 'SWEET20') {
+    discountAmount = Math.max(discountAmount, Number((subtotal * 0.2).toFixed(2)));
+  } else if (discountCode === 'WINBACK25') {
+    discountAmount = Math.max(discountAmount, Number((subtotal * 0.25).toFixed(2)));
+  }
+  discountAmount = Math.min(subtotal, Number(discountAmount.toFixed(2)));
+
+  const taxableBase = Math.max(0, subtotal - discountAmount);
+  const serviceAmount = 0;
+  const taxAmount = calculateTax(taxableBase, settings);
+  const total = Number((taxableBase + taxAmount).toFixed(2));
+
+  // Generate invoice number INV-YYYYMMDD-XXXX
+  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const todayCount = db
+    .prepare(`SELECT COUNT(*) as cnt FROM orders WHERE date(created_at) = date('now')`)
+    .get().cnt;
+  const invoiceNumber = `INV-${datePart}-${String(todayCount + 1).padStart(4, '0')}`;
+
+  // Update customer stamps atomically with the order
+  let stampsBefore = null;
+  let stampsAfter = null;
+  let notificationPayload = null;
+  const hourNow = new Date().getHours();
+
+  if (customer) {
+    stampsBefore = Number(customer.stamps_count);
+    if (freeRewardApplied) {
+      stampsAfter = 0;
+      db.prepare(
+        `UPDATE customers
+         SET stamps_count = 0,
+             free_redeemed_count = free_redeemed_count + 1,
+             total_visits = total_visits + 1,
+             last_visit_at = datetime('now')
+         WHERE id = ?`
+      ).run(customer.id);
+
+      db.prepare(
+        `INSERT INTO stamp_transactions (
+          customer_id, type, stamps_delta, stamps_after, note, performed_by, hour_slot
+        ) VALUES (?, 'redeem', ?, 0, ?, ?, ?)`
+      ).run(
+        customer.id,
+        -stampsTarget,
+        `فاتورة ${invoiceNumber} · صرف الهدية`,
+        req.user.name,
+        hourNow
+      );
+
+      notificationPayload = buildNotificationPayloads(
+        'free_drink_redeemed',
+        {},
+        { card_code: customer.card_code, cafe_name: settings?.cafe_name }
+      );
+    } else if (stampsBefore < stampsTarget) {
+      stampsAfter = stampsBefore + 1;
+      db.prepare(
+        `UPDATE customers
+         SET stamps_count = ?,
+             total_visits = total_visits + 1,
+             last_visit_at = datetime('now')
+         WHERE id = ?`
+      ).run(stampsAfter, customer.id);
+
+      db.prepare(
+        `INSERT INTO stamp_transactions (
+          customer_id, type, stamps_delta, stamps_after, note, performed_by, hour_slot
+        ) VALUES (?, 'stamp', 1, ?, ?, ?, ?)`
+      ).run(
+        customer.id,
+        stampsAfter,
+        `فاتورة ${invoiceNumber}`,
+        req.user.name,
+        hourNow
+      );
+
+      const tplKey = resolveStampTemplateKey(stampsAfter, stampsTarget);
+      notificationPayload = buildNotificationPayloads(
+        tplKey,
+        { remaining: Math.max(0, stampsTarget - stampsAfter) },
+        { card_code: customer.card_code, cafe_name: settings?.cafe_name }
+      );
+    } else {
+      stampsAfter = stampsBefore;
+    }
+  }
+
+  // Persist order + order_items
+  const insertOrderRes = db
+    .prepare(
+      `INSERT INTO orders (
+        invoice_number, order_number, source, customer_id, card_code, customer_name, barista_id, barista_name,
+        order_type, table_number, subtotal, discount_code, discount_amount,
+        service_amount, tax_amount, total, payment_method, status,
+        free_reward_applied, stamps_before, stamps_after, stamps_target
+      ) VALUES (?, ?, 'barista_pos', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)`
+    )
+    .run(
+      invoiceNumber,
+      invoiceNumber,
+      customer?.id ?? null,
+      customer?.card_code ?? null,
+      customer?.name ?? null,
+      req.user.id,
+      req.user.name,
+      orderType,
+      tableNumber,
+      subtotal,
+      discountCode,
+      discountAmount,
+      serviceAmount,
+      taxAmount,
+      total,
+      paymentMethod,
+      freeRewardApplied ? 1 : 0,
+      stampsBefore,
+      stampsAfter,
+      customer ? stampsTarget : null
+    );
+
+  const orderId = insertOrderRes.lastInsertRowid;
+  const insertItemStmt = db.prepare(
+    `INSERT INTO order_items (
+      order_id, menu_item_id, name, unit_price, quantity,
+      modifiers_json, modifiers_extra, is_free_reward, line_total
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const bumpItemOrdersStmt = db.prepare(
+    `UPDATE menu_items SET orders_count = orders_count + ? WHERE id = ?`
+  );
+
+  for (const line of resolvedLines) {
+    insertItemStmt.run(
+      orderId,
+      line.menu_item_id,
+      line.name,
+      line.unit_price,
+      line.quantity,
+      JSON.stringify(line.modifiers),
+      line.modifiers_extra,
+      line.is_free_reward ? 1 : 0,
+      line.line_total
+    );
+    bumpItemOrdersStmt.run(line.quantity, line.menu_item_id);
+  }
+
+  const savedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  const updatedCustomer = customer
+    ? buildCustomerPayload(
+        db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id),
+        true
+      )
+    : null;
+
+  return res.status(201).json({
+    data: formatOrderRecord(savedOrder),
+    customer: updatedCustomer,
+    notification_payload: notificationPayload,
+  });
+});
+
+// Admin Sales & Z-Report
+api.get('/admin/sales', requireAuth(['owner']), (req, res) => {
+  const range = String(req.query.range || 'today');
+  let whereClause = `date(created_at) = date('now')`;
+  if (range === '7d') {
+    whereClause = `datetime(created_at) >= datetime('now', '-7 days')`;
+  } else if (range === '30d') {
+    whereClause = `datetime(created_at) >= datetime('now', '-30 days')`;
+  } else if (range === 'all') {
+    whereClause = '1 = 1';
+  }
+
+  const allOrders = db
+    .prepare(`SELECT * FROM orders WHERE ${whereClause} ORDER BY id DESC`)
+    .all();
+
+  const completed = allOrders.filter(
+    (o) => o.status === 'paid' || o.status === 'completed'
+  );
+  const refundedOrCancelled = allOrders.filter(
+    (o) => o.status === 'refunded' || o.status === 'cancelled'
+  );
+
+  const dailyRevenue = Number(
+    completed.reduce((sum, o) => sum + Number(o.total), 0).toFixed(2)
+  );
+  const refundedTotal = Number(
+    refundedOrCancelled.reduce((sum, o) => sum + Number(o.total), 0).toFixed(2)
+  );
+  const orderCount = completed.length;
+  const averageOrderValue =
+    orderCount > 0 ? Number((dailyRevenue / orderCount).toFixed(2)) : 0;
+  const redeemedFreeDrinks = completed.filter(
+    (o) => Number(o.free_reward_applied) === 1
+  ).length;
+  const taxCollected = Number(
+    completed.reduce((sum, o) => sum + Number(o.tax_amount), 0).toFixed(2)
+  );
+  const serviceCollected = Number(
+    completed.reduce((sum, o) => sum + Number(o.service_amount), 0).toFixed(2)
+  );
+  const discountsTotal = Number(
+    completed.reduce((sum, o) => sum + Number(o.discount_amount), 0).toFixed(2)
+  );
+
+  const methods = ['cash', 'card', 'instapay', 'wallet'];
+  const payment_split = methods.map((method) => {
+    const subset = completed.filter((o) => o.payment_method === method);
+    const amount = Number(
+      subset.reduce((sum, o) => sum + Number(o.total), 0).toFixed(2)
+    );
+    const percentage =
+      dailyRevenue > 0 ? Math.round((amount / dailyRevenue) * 100) : 0;
+    return {
+      method,
+      count: subset.length,
+      amount,
+      percentage,
+    };
+  });
+
+  return res.json({
+    data: {
+      range,
+      summary: {
+        daily_revenue: dailyRevenue,
+        refunded_total: refundedTotal,
+        order_count: orderCount,
+        refunded_count: refundedOrCancelled.length,
+        average_order_value: averageOrderValue,
+        redeemed_free_drinks: redeemedFreeDrinks,
+        tax_collected: taxCollected,
+        service_collected: serviceCollected,
+        discounts_total: discountsTotal,
+      },
+      payment_split,
+      orders: allOrders.map(formatOrderRecord),
+    },
+  });
+});
+
+api.post('/admin/orders/:id/refund', requireAuth(['owner']), (req, res) => {
+  const id = Number(req.params.id);
+  const action = req.body?.action === 'cancelled' ? 'cancelled' : 'refunded';
+  const reason = String(req.body?.reason || '').trim();
+
+  if (!reason) {
+    return res.status(422).json({
+      message: 'يرجى كتابة سبب الاسترداد أو الإلغاء لتسجيله في تقرير الـ Z-Report.',
+    });
+  }
+
+  const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  if (!existing) {
+    return res.status(404).json({ message: 'الفاتورة غير موجودة.' });
+  }
+  if (existing.status !== 'completed' && existing.status !== 'paid') {
+    return res.status(422).json({ message: 'تم إلغاء أو استرداد هذه الفاتورة مسبقاً.' });
+  }
+
+  db.prepare(
+    `UPDATE orders
+     SET status = ?, refund_reason = ?, refunded_at = datetime('now'), refunded_by = ?
+     WHERE id = ?`
+  ).run(action, reason, req.user.name, id);
+
+  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  return res.json({ data: formatOrderRecord(updated) });
+});
+
+// ============================================================================
+// 4C. CLIENT SELF-ORDERING (PUBLIC RATE-LIMITED) & BARISTA INCOMING QUEUE
+// ============================================================================
+const clientOrderRateMap = new Map();
+function clientOrderRateLimit(req, res, next) {
+  const key = `${req.ip || 'local'}:${String(req.params.cardCode || '').toUpperCase()}`;
+  const now = Date.now();
+  const windowMs = 5 * 60 * 1000;
+  const maxRequests = 15;
+  const timestamps = (clientOrderRateMap.get(key) || []).filter((t) => now - t < windowMs);
+  if (timestamps.length >= maxRequests) {
+    return res.status(429).json({
+      message: 'تم إرسال عدد كبير من الطلبات في وقت قصير، يرجى الانتظار قليلاً.',
+    });
+  }
+  timestamps.push(now);
+  clientOrderRateMap.set(key, timestamps);
+  next();
+}
+
+api.post(
+  '/cards/:cardCode/orders',
+  clientOrderRateLimit,
+  uploadPaymentProof.single('payment_screenshot'),
+  (req, res) => {
+    const code = String(req.params.cardCode || '').trim();
+    const customer = db
+      .prepare('SELECT * FROM customers WHERE UPPER(card_code) = UPPER(?)')
+      .get(code);
+
+    if (!customer) {
+      return res.status(404).json({ message: 'لم يتم العثور على كارت الولاء.' });
+    }
+    if (customer.status !== 'active') {
+      return res.status(422).json({ message: 'كارت الولاء موقوف حالياً.' });
+    }
+
+    let rawItems = req.body?.items;
+    if (typeof rawItems === 'string') {
+      try {
+        rawItems = JSON.parse(rawItems);
+      } catch {
+        rawItems = [];
+      }
+    }
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      return res.status(422).json({ message: 'يرجى اختيار صنف واحد على الأقل.' });
+    }
+
+    const orderType = normalizeOrderType(req.body?.order_type);
+    const tableLabel = null;
+
+    const paymentMethod = ['cash', 'instapay', 'wallet', 'card'].includes(
+      String(req.body?.payment_method || '').toLowerCase()
+    )
+      ? String(req.body.payment_method).toLowerCase()
+      : 'cash';
+
+    const isOnlinePayment = paymentMethod === 'instapay' || paymentMethod === 'wallet';
+    const paymentProofUrl = req.file
+      ? `/storage/payments/${req.file.filename}`
+      : null;
+
+    if (isOnlinePayment && !paymentProofUrl) {
+      return res.status(422).json({
+        message: 'يرجى إرفاق صورة (سكرين شوت) إيصال التحويل عند اختيار الدفع أونلاين.',
+        errors: {
+          payment_screenshot: ['صورة إيصال التحويل مطلوبة للدفع أونلاين.'],
+        },
+      });
+    }
+
+    const settings = getSettings();
+    const stampsTarget = Number(settings?.stamps_target || 10);
+    const redeemFreeReward =
+      req.body?.redeem_free_reward === true ||
+      req.body?.redeem_free_reward === '1' ||
+      req.body?.redeem_free_reward === 'true';
+
+  if (redeemFreeReward && Number(customer.stamps_count) < stampsTarget) {
+    return res.status(422).json({
+      message: `الهدية المجانية متاحة عند اكتمال ${stampsTarget} أختام فقط.`,
+    });
+  }
+
+  const resolvedLines = [];
+  for (const line of rawItems) {
+    const dbItem = db
+      .prepare('SELECT * FROM menu_items WHERE id = ?')
+      .get(Number(line.menu_item_id));
+    if (!dbItem) {
+      return res.status(422).json({ message: 'أحد الأصناف المختارة غير موجود.' });
+    }
+    if (!dbItem.is_available) {
+      return res.status(422).json({
+        message: `عذراً، "${dbItem.name}" غير متوفر حالياً.`,
+      });
+    }
+
+    const qty = Math.max(1, Math.min(20, Number(line.quantity || 1)));
+    let mods = {};
+    if (line.modifiers_json) {
+      try {
+        mods =
+          typeof line.modifiers_json === 'string'
+            ? JSON.parse(line.modifiers_json)
+            : line.modifiers_json;
+      } catch {
+        mods = {};
+      }
+    } else if (line.modifiers && typeof line.modifiers === 'object') {
+      mods = line.modifiers;
+    }
+
+    // Server-authoritative modifier pricing
+    const milkLabel = mods.milk || null;
+    const milkExtra =
+      milkLabel === 'حليب شوفان باريستا (Oat)' || milkLabel === 'حليب لوز محمّص'
+        ? 25
+        : 0;
+    const extraShot = Boolean(mods.extra_shot);
+    const shotExtra = extraShot ? 25 : 0;
+
+    let sizeExtra = 0;
+    if (mods.size && dbItem.sizes_json) {
+      try {
+        const parsedSizes = JSON.parse(dbItem.sizes_json);
+        const matchSize = parsedSizes.find((s) => s.label === mods.size);
+        if (matchSize) sizeExtra = Math.max(0, Number(matchSize.price_delta || 0));
+      } catch {
+        sizeExtra = 0;
+      }
+    }
+
+    const modifiersExtra = milkExtra + shotExtra + sizeExtra;
+    const unitPrice = Number(dbItem.price);
+
+    resolvedLines.push({
+      menu_item_id: dbItem.id,
+      name: dbItem.name,
+      is_drink: Boolean(dbItem.is_drink),
+      unit_price: unitPrice,
+      quantity: qty,
+      modifiers: {
+        size: mods.size || null,
+        milk: milkLabel,
+        sugar: mods.sugar || null,
+        extra_shot: extraShot,
+        notes: mods.notes ? String(mods.notes).trim() : null,
+      },
+      modifiers_extra: modifiersExtra,
+      is_free_reward: false,
+      line_total: (unitPrice + modifiersExtra) * qty,
+    });
+  }
+
+  let freeRewardApplied = false;
+  if (redeemFreeReward && resolvedLines.length > 0) {
+    let targetIdx = resolvedLines.findIndex((l) => l.is_drink);
+    if (targetIdx === -1) targetIdx = 0;
+    for (let i = 0; i < resolvedLines.length; i++) {
+      if (
+        resolvedLines[i].is_drink &&
+        resolvedLines[i].unit_price > resolvedLines[targetIdx].unit_price
+      ) {
+        targetIdx = i;
+      }
+    }
+    const chosen = resolvedLines[targetIdx];
+    if (chosen.quantity === 1) {
+      chosen.is_free_reward = true;
+      chosen.line_total = 0;
+    } else {
+      chosen.quantity -= 1;
+      chosen.line_total = (chosen.unit_price + chosen.modifiers_extra) * chosen.quantity;
+      resolvedLines.splice(targetIdx + 1, 0, {
+        ...chosen,
+        quantity: 1,
+        is_free_reward: true,
+        line_total: 0,
+      });
+    }
+    freeRewardApplied = true;
+  }
+
+  const subtotal = Number(
+    resolvedLines.reduce((sum, l) => sum + l.line_total, 0).toFixed(2)
+  );
+  const serviceAmount = 0;
+  const taxAmount = calculateTax(subtotal, settings);
+  const total = Number((subtotal + taxAmount).toFixed(2));
+
+  const todayCount = db
+    .prepare(`SELECT COUNT(*) as cnt FROM orders WHERE date(created_at) = date('now')`)
+    .get().cnt;
+  const orderNumber = `ORD-${String(todayCount + 1).padStart(4, '0')}`;
+  const pickupNote = req.body?.notes
+    ? String(req.body.notes).trim()
+    : req.body?.client_pickup_note
+    ? String(req.body.client_pickup_note).trim()
+    : null;
+
+  // IMPORTANT: Do NOT award or deduct stamps yet — stamps only apply on checkout/paid!
+  const insertRes = db
+    .prepare(
+      `INSERT INTO orders (
+        order_number, source, customer_id, card_code, customer_name, barista_name,
+        order_type, table_number, client_pickup_note, subtotal, discount_amount,
+        service_amount, tax_amount, total, payment_method, payment_proof_url, status,
+        free_reward_applied, stamps_before, stamps_target
+      ) VALUES (?, 'client_card', ?, ?, ?, '', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'pending_barista', ?, ?, ?)`
+    )
+    .run(
+      orderNumber,
+      customer.id,
+      customer.card_code,
+      customer.name,
+      orderType,
+      tableLabel,
+      pickupNote,
+      subtotal,
+      serviceAmount,
+      taxAmount,
+      total,
+      paymentMethod,
+      paymentProofUrl,
+      freeRewardApplied ? 1 : 0,
+      Number(customer.stamps_count),
+      stampsTarget
+    );
+
+  const orderId = insertRes.lastInsertRowid;
+  const insertItemStmt = db.prepare(
+    `INSERT INTO order_items (
+      order_id, menu_item_id, name, unit_price, quantity,
+      modifiers_json, modifiers_extra, is_free_reward, line_total
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const line of resolvedLines) {
+    insertItemStmt.run(
+      orderId,
+      line.menu_item_id,
+      line.name,
+      line.unit_price,
+      line.quantity,
+      JSON.stringify(line.modifiers),
+      line.modifiers_extra,
+      line.is_free_reward ? 1 : 0,
+      line.line_total
+    );
+  }
+
+  const savedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  return res.status(201).json({
+    data: formatOrderRecord(savedOrder),
+    order_number: orderNumber,
+  });
+});
+
+api.get('/cards/:cardCode/orders/active', (req, res) => {
+  const code = String(req.params.cardCode || '').trim();
+  const rows = db
+    .prepare(
+      `SELECT * FROM orders
+       WHERE UPPER(card_code) = UPPER(?)
+         AND status IN ('pending_barista', 'preparing', 'ready')
+       ORDER BY id DESC`
+    )
+    .all(code);
+
+  return res.json({
+    data: rows.map(formatOrderRecord),
+  });
+});
+
+api.get(
+  '/barista/orders/incoming',
+  requireAuth(['barista', 'owner']),
+  (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT * FROM orders
+         WHERE status IN ('pending_barista', 'preparing', 'ready')
+         ORDER BY id ASC`
+      )
+      .all();
+
+    return res.json({
+      data: rows.map(formatOrderRecord),
+    });
+  }
+);
+
+api.patch(
+  '/barista/orders/:id/status',
+  requireAuth(['barista', 'owner']),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const nextStatus = String(req.body?.status || '').trim();
+    const reason = req.body?.reason ? String(req.body.reason).trim() : null;
+
+    const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+    if (!existing) {
+      return res.status(404).json({ message: 'الطلب غير موجود.' });
+    }
+
+    const allowedTransitions = {
+      pending_barista: ['preparing', 'cancelled'],
+      preparing: ['ready', 'cancelled'],
+      ready: ['cancelled'],
+    };
+
+    const allowed = allowedTransitions[existing.status] || [];
+    if (!allowed.includes(nextStatus)) {
+      return res.status(422).json({
+        message: `لا يمكن تحويل الطلب من (${existing.status}) إلى (${nextStatus}).`,
+      });
+    }
+
+    if (nextStatus === 'cancelled' && !reason) {
+      return res.status(422).json({
+        message: 'يرجى كتابة سبب إلغاء الطلب.',
+      });
+    }
+
+    if (nextStatus === 'preparing') {
+      db.prepare(
+        `UPDATE orders
+         SET status = 'preparing', accepted_at = datetime('now'),
+             barista_id = ?, barista_name = ?
+         WHERE id = ?`
+      ).run(req.user.id, req.user.name, id);
+    } else if (nextStatus === 'ready') {
+      db.prepare(
+        `UPDATE orders
+         SET status = 'ready', ready_at = datetime('now'),
+             barista_id = ?, barista_name = ?
+         WHERE id = ?`
+      ).run(req.user.id, req.user.name, id);
+    } else if (nextStatus === 'cancelled') {
+      db.prepare(
+        `UPDATE orders
+         SET status = 'cancelled', refund_reason = ?, refunded_at = datetime('now'), refunded_by = ?
+         WHERE id = ?`
+      ).run(reason, req.user.name, id);
+    }
+
+    const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+    let notificationPayload = null;
+    if (nextStatus === 'ready') {
+      const settings = getSettings();
+      notificationPayload = buildNotificationPayloads(
+        'order_ready',
+        {},
+        {
+          card_code: updated.card_code,
+          cafe_name: settings?.cafe_name,
+        }
+      );
+    }
+
+    return res.json({
+      data: formatOrderRecord(updated),
+      notification_payload: notificationPayload,
+      preview_payload: notificationPayload?.preview_payload || null,
+    });
+  }
+);
+
+api.post(
+  '/barista/orders/:id/checkout',
+  requireAuth(['barista', 'owner']),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const paymentMethod = ['cash', 'card', 'instapay', 'wallet'].includes(
+      req.body?.payment_method
+    )
+      ? req.body.payment_method
+      : 'cash';
+    const discountCode = req.body?.discount_code
+      ? String(req.body.discount_code).trim().toUpperCase()
+      : null;
+    const manualDiscount = Math.max(0, Number(req.body?.discount_amount || 0));
+
+    const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+    if (!existing) {
+      return res.status(404).json({ message: 'الطلب غير موجود.' });
+    }
+    if (!['pending_barista', 'preparing', 'ready', 'open'].includes(existing.status)) {
+      return res.status(422).json({ message: 'تم إغلاق أو دفع هذا الطلب مسبقاً.' });
+    }
+
+    const settings = getSettings();
+    const stampsTarget = Number(settings?.stamps_target || 10);
+
+    try {
+      db.exec('BEGIN');
+
+      const subtotal = Number(existing.subtotal);
+      let discountAmount = manualDiscount;
+      if (discountCode === 'SWEET20') {
+        discountAmount = Math.max(discountAmount, Number((subtotal * 0.2).toFixed(2)));
+      } else if (discountCode === 'WINBACK25') {
+        discountAmount = Math.max(discountAmount, Number((subtotal * 0.25).toFixed(2)));
+      }
+      discountAmount = Math.min(subtotal, Number(discountAmount.toFixed(2)));
+
+      const taxableBase = Math.max(0, subtotal - discountAmount);
+      const serviceAmount = 0;
+      const taxAmount = calculateTax(taxableBase, settings);
+      const total = Number((taxableBase + taxAmount).toFixed(2));
+
+      const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const paidTodayCount = db
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM orders
+           WHERE invoice_number IS NOT NULL AND date(created_at) = date('now')`
+        )
+        .get().cnt;
+      const invoiceNumber = `INV-${datePart}-${String(paidTodayCount + 1).padStart(4, '0')}`;
+
+      let stampsBefore = null;
+      let stampsAfter = null;
+      let notificationPayload = null;
+      const hourNow = new Date().getHours();
+
+      let customer = null;
+      if (existing.customer_id) {
+        customer = db
+          .prepare('SELECT * FROM customers WHERE id = ?')
+          .get(existing.customer_id);
+      }
+
+      if (customer) {
+        stampsBefore = Number(customer.stamps_count);
+        const freeApplied = Number(existing.free_reward_applied) === 1;
+
+        if (freeApplied) {
+          if (stampsBefore < stampsTarget) {
+            throw new Error(`العميل لم يعد يملك ${stampsTarget} أختام لصرف الهدية.`);
+          }
+          stampsAfter = 0;
+          db.prepare(
+            `UPDATE customers
+             SET stamps_count = 0,
+                 free_redeemed_count = free_redeemed_count + 1,
+                 total_visits = total_visits + 1,
+                 last_visit_at = datetime('now')
+             WHERE id = ?`
+          ).run(customer.id);
+
+          db.prepare(
+            `INSERT INTO stamp_transactions (
+              customer_id, type, stamps_delta, stamps_after, note, performed_by, hour_slot
+            ) VALUES (?, 'redeem', ?, 0, ?, ?, ?)`
+          ).run(
+            customer.id,
+            -stampsTarget,
+            `فاتورة ${invoiceNumber} · طلب عميل`,
+            req.user.name,
+            hourNow
+          );
+
+          notificationPayload = buildNotificationPayloads(
+            'free_drink_redeemed',
+            {},
+            { card_code: customer.card_code, cafe_name: settings?.cafe_name }
+          );
+        } else if (stampsBefore < stampsTarget) {
+          stampsAfter = stampsBefore + 1;
+          db.prepare(
+            `UPDATE customers
+             SET stamps_count = ?,
+                 total_visits = total_visits + 1,
+                 last_visit_at = datetime('now')
+             WHERE id = ?`
+          ).run(stampsAfter, customer.id);
+
+          db.prepare(
+            `INSERT INTO stamp_transactions (
+              customer_id, type, stamps_delta, stamps_after, note, performed_by, hour_slot
+            ) VALUES (?, 'stamp', 1, ?, ?, ?, ?)`
+          ).run(
+            customer.id,
+            stampsAfter,
+            `فاتورة ${invoiceNumber} · طلب عميل`,
+            req.user.name,
+            hourNow
+          );
+
+          const tplKey = resolveStampTemplateKey(stampsAfter, stampsTarget);
+          notificationPayload = buildNotificationPayloads(
+            tplKey,
+            { remaining: Math.max(0, stampsTarget - stampsAfter) },
+            { card_code: customer.card_code, cafe_name: settings?.cafe_name }
+          );
+        } else {
+          stampsAfter = stampsBefore;
+        }
+      }
+
+      // Bump menu item order counts
+      const orderItems = db
+        .prepare('SELECT menu_item_id, quantity FROM order_items WHERE order_id = ?')
+        .all(id);
+      const bumpStmt = db.prepare(
+        'UPDATE menu_items SET orders_count = orders_count + ? WHERE id = ?'
+      );
+      for (const it of orderItems) {
+        if (it.menu_item_id) bumpStmt.run(it.quantity, it.menu_item_id);
+      }
+
+      db.prepare(
+        `UPDATE orders
+         SET status = 'paid',
+             invoice_number = ?,
+             barista_id = ?,
+             barista_name = ?,
+             discount_code = ?,
+             discount_amount = ?,
+             service_amount = ?,
+             tax_amount = ?,
+             total = ?,
+             payment_method = ?,
+             stamps_before = ?,
+             stamps_after = ?,
+             stamps_target = ?
+         WHERE id = ?`
+      ).run(
+        invoiceNumber,
+        req.user.id,
+        req.user.name,
+        discountCode,
+        discountAmount,
+        serviceAmount,
+        taxAmount,
+        total,
+        paymentMethod,
+        stampsBefore,
+        stampsAfter,
+        customer ? stampsTarget : null,
+        id
+      );
+
+      db.exec('COMMIT');
+
+      const paidOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      const updatedCustomer = customer
+        ? buildCustomerPayload(
+            db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id),
+            true
+          )
+        : null;
+
+      return res.json({
+        data: formatOrderRecord(paidOrder),
+        customer: updatedCustomer,
+        notification_payload: notificationPayload,
+      });
+    } catch (txErr) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      return res.status(422).json({
+        message: txErr?.message || 'تعذّر إتمام الدفع، تم التراجع عن العملية بأمان.',
+      });
+    }
+  }
+);
+
+// ============================================================================
 // 5. PUBLIC STANDALONE CUSTOMER CARD & INTERACTIVE MENU (/api/v1/cards/*)
 // ============================================================================
 api.get('/cards/:cardCode', (req, res) => {
@@ -1174,6 +2305,10 @@ api.get('/cards/:cardCode', (req, res) => {
         stamps_target: Number(settings.stamps_target || 10),
         reward_title: settings.reward_title,
         google_wallet_enabled: Boolean(settings.google_wallet_enabled),
+        tax_enabled: Boolean(settings.tax_enabled),
+        tax_rate: Number(settings.tax_rate ?? 14),
+        instapay_handle: settings.instapay_handle || 'qaf.coffee@instapay',
+        wallet_number: settings.wallet_number || '01004829130',
       },
       categories,
       menu_items,

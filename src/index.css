@@ -54,3 +54,40 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* Scoped Thermal Receipt Printing (80mm / 58mm) */
+@media print {
+  @page {
+    margin: 4mm;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .thermal-print-root,
+  .thermal-print-root * {
+    visibility: visible !important;
+  }
+
+  .thermal-print-root {
+    position: fixed !important;
+    inset: 0 auto auto 0 !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+    width: 100% !important;
+    max-width: 80mm !important;
+  }
+
+  .thermal-print-root[data-paper-width='58mm'] {
+    max-width: 58mm !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}

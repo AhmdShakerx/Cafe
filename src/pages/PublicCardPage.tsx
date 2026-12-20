@@ -5,23 +5,35 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
   Award,
+  Banknote,
   Check,
+  Clock,
   Coffee,
+  Copy,
   Flame,
   Gift,
   Heart,
+  ImagePlus,
   Loader2,
   MapPin,
+  Minus,
+  Plus,
   QrCode,
   RefreshCw,
+  ShoppingBag,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Sun,
   Tag,
+  Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { extractApiError } from '../api/client';
 import {
+  createPublicCardOrder,
+  fetchPublicCardActiveOrders,
   fetchPublicCardPage,
   requestGoogleWalletPassUrl,
   togglePublicCardFavorite,
@@ -32,7 +44,7 @@ import {
   QafBrandMark,
 } from '../components/BrandIcons';
 import { useToast } from '../context/ToastContext';
-import { MenuItem, PublicCardPayload } from '../types';
+import { MenuItem, PosOrder, PosOrderItemModifiers, PublicCardPayload } from '../types';
 
 const MILK_OPTIONS = [
   { id: 'whole', label: 'حليب طازج كامل الدسم', extra: 0 },
@@ -48,11 +60,20 @@ const SUGAR_OPTIONS = [
   { id: 'sweet', label: 'حلو زيادة' },
 ];
 
+interface ClientCartLine {
+  key: string;
+  item: MenuItem;
+  quantity: number;
+  modifiers: PosOrderItemModifiers;
+  unitPriceEstimate: number;
+}
+
 export const PublicCardPage: React.FC = () => {
   const { cardCode = '' } = useParams<{ cardCode: string }>();
   const { showToast } = useToast();
 
   const [data, setData] = useState<PublicCardPayload | null>(null);
+  const [activeOrders, setActiveOrders] = useState<PosOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,12 +85,35 @@ export const PublicCardPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [togglingFavId, setTogglingFavId] = useState<number | string | null>(null);
 
-  // Customization Preview Drawer state
+  // Customization Drawer state
   const [previewItem, setPreviewItem] = useState<MenuItem | null>(null);
   const [selectedSizeIdx, setSelectedSizeIdx] = useState<number>(0);
   const [selectedMilk, setSelectedMilk] = useState<string>('whole');
   const [selectedSugar, setSelectedSugar] = useState<string>('balanced');
   const [extraShot, setExtraShot] = useState<boolean>(false);
+  const [itemNotes, setItemNotes] = useState<string>('');
+
+  // Client Self-Order Cart & Submit Drawer
+  const [cart, setCart] = useState<ClientCartLine[]>([]);
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [orderType, setOrderType] = useState<'takeaway' | 'hall'>('takeaway');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'instapay' | 'wallet'>('cash');
+  const [paymentScreenshot, setPaymentScreenshot] = useState<File | null>(null);
+  const [paymentPreviewUrl, setPaymentPreviewUrl] = useState<string | null>(null);
+  const [pickupNote, setPickupNote] = useState('');
+  const [redeemFree, setRedeemFree] = useState(false);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [activeOrderNumber, setActiveOrderNumber] = useState<string | null>(null);
+
+  const loadActiveOrders = useCallback(async () => {
+    if (!cardCode) return;
+    try {
+      const list = await fetchPublicCardActiveOrders(cardCode);
+      setActiveOrders(list);
+    } catch {
+      // silent background poll
+    }
+  }, [cardCode]);
 
   const loadCardData = useCallback(
     async (silent = false) => {
@@ -81,8 +125,12 @@ export const PublicCardPage: React.FC = () => {
       }
       setError(null);
       try {
-        const payload = await fetchPublicCardPage(cardCode);
+        const [payload, activeList] = await Promise.all([
+          fetchPublicCardPage(cardCode),
+          fetchPublicCardActiveOrders(cardCode).catch(() => []),
+        ]);
         setData(payload);
+        setActiveOrders(activeList);
       } catch (err) {
         setError(
           extractApiError(err, 'لم نتمكن من العثور على بيانات كارت الولاء.')
@@ -98,6 +146,15 @@ export const PublicCardPage: React.FC = () => {
   useEffect(() => {
     loadCardData(false);
   }, [loadCardData]);
+
+  // Live poll active orders every 7s so status updates automatically from Barista Queue
+  useEffect(() => {
+    if (!cardCode || (activeOrders.length === 0 && !activeOrderNumber)) return;
+    const id = window.setInterval(() => {
+      loadActiveOrders();
+    }, 7000);
+    return () => window.clearInterval(id);
+  }, [cardCode, activeOrders.length, activeOrderNumber, loadActiveOrders]);
 
   const handleGoogleWalletClick = async () => {
     if (!data) return;
@@ -120,8 +177,8 @@ export const PublicCardPage: React.FC = () => {
       }
     } catch (err) {
       showToast(
-        extractApiError(err, 'تعذّر إنشاء بطاقة Google Wallet.'),
-        undefined,
+        'تعذّر إنشاء بطاقة المحفظة',
+        extractApiError(err, 'جرّب مرة أخرى بعد لحظات.'),
         'error'
       );
     } finally {
@@ -149,7 +206,6 @@ export const PublicCardPage: React.FC = () => {
     const currentlyFav = isItemFavorited(item.id);
     const prevCard = data.card;
 
-    // Optimistic UI update
     const nextFavIds = currentlyFav
       ? (prevCard.favorite_item_ids || []).filter(
           (id) => String(id) !== String(item.id)
@@ -160,9 +216,7 @@ export const PublicCardPage: React.FC = () => {
       ...data,
       card: {
         ...prevCard,
-        favorite_menu_item_id: currentlyFav
-          ? nextFavIds[0] ?? null
-          : item.id,
+        favorite_menu_item_id: currentlyFav ? nextFavIds[0] ?? null : item.id,
         favorite_item_ids: nextFavIds,
       },
     });
@@ -187,20 +241,17 @@ export const PublicCardPage: React.FC = () => {
         };
       });
       showToast(
-        !currentlyFav
-          ? 'تم حفظ مشروبك المفضل 🤍'
-          : 'تمت الإزالة من المفضلة',
+        !currentlyFav ? 'تم حفظ مشروبك المفضل 🤍' : 'تمت الإزالة من المفضلة',
         !currentlyFav
           ? `حفظنا "${item.name}" عشان الباريستا يعرف ذوقك أول ما تنوّرنا.`
           : `أزلنا "${item.name}" من قائمتك المفضلة.`,
         !currentlyFav ? 'reward' : 'info'
       );
     } catch (err) {
-      // Revert optimistic state on failure
       setData((current) => (current ? { ...current, card: prevCard } : current));
       showToast(
-        extractApiError(err, 'تعذّر حفظ التفضيل على الخادم.'),
-        undefined,
+        'تعذّر حفظ التفضيل',
+        extractApiError(err, 'جرّب مرة أخرى بعد لحظات.'),
         'error'
       );
     } finally {
@@ -214,6 +265,7 @@ export const PublicCardPage: React.FC = () => {
     setSelectedMilk('whole');
     setSelectedSugar('balanced');
     setExtraShot(false);
+    setItemNotes('');
   };
 
   const computePreviewPrice = (item: MenuItem): number => {
@@ -223,6 +275,129 @@ export const PublicCardPage: React.FC = () => {
       : 0;
     const shotExtra = item.is_drink && extraShot ? 25 : 0;
     return item.price + sizeDelta + milkExtra + shotExtra;
+  };
+
+  const handleAddPreviewToCart = () => {
+    if (!previewItem) return;
+    const sizeObj = previewItem.sizes?.[selectedSizeIdx];
+    const milkObj = MILK_OPTIONS.find((m) => m.id === selectedMilk);
+    const sugarObj = SUGAR_OPTIONS.find((s) => s.id === selectedSugar);
+
+    const modifiers: PosOrderItemModifiers = {
+      size: sizeObj?.label || null,
+      milk: previewItem.is_drink ? milkObj?.label || null : null,
+      sugar: previewItem.is_drink ? sugarObj?.label || null : null,
+      extra_shot: previewItem.is_drink ? extraShot : false,
+      notes: itemNotes.trim() || null,
+    };
+
+    const key = JSON.stringify([previewItem.id, modifiers]);
+    const unitPriceEstimate = computePreviewPrice(previewItem);
+
+    setCart((prev) => {
+      const existing = prev.find((l) => l.key === key);
+      if (existing) {
+        return prev.map((l) =>
+          l.key === key ? { ...l, quantity: l.quantity + 1 } : l
+        );
+      }
+      return [...prev, { key, item: previewItem, quantity: 1, modifiers, unitPriceEstimate }];
+    });
+
+    showToast(
+      `أضفنا "${previewItem.name}" لطلبك ☕`,
+      'أكمل اختيارك أو أرسل الطلب مباشرة للباريستا.',
+      'success'
+    );
+    setPreviewItem(null);
+  };
+
+  const updateCartQty = (key: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((l) => (l.key === key ? { ...l, quantity: l.quantity + delta } : l))
+        .filter((l) => l.quantity > 0)
+    );
+  };
+
+  const handleScreenshotChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPaymentScreenshot(file);
+    setPaymentPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleCopyTransferAccount = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast('تم نسخ بيانات التحويل ☕', value, 'success');
+    } catch {
+      showToast('تعذّر النسخ التلقائي', value, 'info');
+    }
+  };
+
+  const handleSubmitClientOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!data || cart.length === 0) return;
+
+    const isOnline = paymentMethod === 'instapay' || paymentMethod === 'wallet';
+    if (isOnline && !paymentScreenshot) {
+      showToast(
+        'مطلوب سكرين شوت التحويل 📸',
+        'يرجى إرفاق صورة إيصال التحويل لإتمام الطلب أونلاين.',
+        'error'
+      );
+      return;
+    }
+
+    setSubmittingOrder(true);
+    try {
+      const created = await createPublicCardOrder(data.card.card_code, {
+        items: cart.map((l) => ({
+          menu_item_id: l.item.id,
+          quantity: l.quantity,
+          modifiers_json: l.modifiers,
+        })),
+        order_type: orderType,
+        payment_method: paymentMethod,
+        payment_screenshot: isOnline ? paymentScreenshot : null,
+        redeem_free_reward: redeemFree,
+        notes: pickupNote.trim() || null,
+      });
+
+      const orderNo = created.order_number || created.invoice_number;
+      setCart([]);
+      setPickupNote('');
+      setRedeemFree(false);
+      setPaymentMethod('cash');
+      setPaymentScreenshot(null);
+      setPaymentPreviewUrl(null);
+      setCartDrawerOpen(false);
+      setActiveOrderNumber(orderNo);
+      setActiveOrders((prev) => [
+        created,
+        ...prev.filter((o) => String(o.id) !== String(created.id)),
+      ]);
+
+      // Immediately re-sync active orders from server
+      loadActiveOrders();
+
+      showToast(
+        `تم إرسال طلبك للباريستا (${orderNo}) ☕`,
+        isOnline
+          ? 'تم إرفاق إيصال التحويل للباريستا للمراجعة والبدء في التحضير.'
+          : 'تابع حالة التحضير مباشرة أسفل كارت الولاء.',
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        'تعذّر إرسال الطلب للباريستا',
+        extractApiError(err, 'يرجى التحقق من الاتصال والمحاولة مرة أخرى.'),
+        'error'
+      );
+    } finally {
+      setSubmittingOrder(false);
+    }
   };
 
   if (loading) {
@@ -281,9 +456,13 @@ export const PublicCardPage: React.FC = () => {
   const filteredMenu =
     selectedCategory === 'all'
       ? menu_items
-      : menu_items.filter(
-          (m) => String(m.category_id) === selectedCategory
-        );
+      : menu_items.filter((m) => String(m.category_id) === selectedCategory);
+
+  const totalCartItems = cart.reduce((sum, l) => sum + l.quantity, 0);
+  const totalCartEstimate = cart.reduce(
+    (sum, l) => sum + l.unitPriceEstimate * l.quantity,
+    0
+  );
 
   const getProgressCopy = () => {
     if (freeUnlocked) {
@@ -293,13 +472,16 @@ export const PublicCardPage: React.FC = () => {
       return 'باقي لك مشروب واحد فقط على مشروبك المجاني!';
     }
     if (remaining === 2) {
-      return 'باقي لك مشروبان فقط على مشروبك المجاني!';
+      return 'باقي لك مشروبين فقط على مشروبك المجاني!';
     }
     return `باقي لك ${remaining} مشروبات على مشروبك المجاني!`;
   };
 
   return (
-    <div dir="rtl" className="min-h-screen bg-oat text-espresso pb-14 overflow-x-hidden">
+    <div
+      dir="rtl"
+      className="min-h-screen bg-oat text-espresso pb-28 overflow-x-hidden"
+    >
       <div className="mx-auto w-full max-w-[480px] px-4 pt-5 sm:pt-8">
         {/* 1. HEADER */}
         <header className="flex items-center justify-between gap-3 mb-4">
@@ -328,7 +510,7 @@ export const PublicCardPage: React.FC = () => {
             <button
               type="button"
               onClick={() => loadCardData(true)}
-              title="تحديث رصيد الأختام"
+              title="تحديث رصيد الأختام والطلبات"
               className="w-9 h-9 rounded-full bg-white card-hairline flex items-center justify-center text-walnut hover:text-espresso transition"
             >
               <RefreshCw
@@ -447,7 +629,7 @@ export const PublicCardPage: React.FC = () => {
                     </div>
                     <p className="text-[11px] text-oat/75 truncate mt-0.5">
                       {freeUnlocked
-                        ? 'أظهر رمز الـ QR للباريستا لاستلام مشروبك المجاني'
+                        ? 'أظهر رمز الـ QR أو اطلب من المنيو وفعّل هديتك المجانية'
                         : `اجمع ${stampsTarget} أختام واحصل على مشروبك القادم هدية`}
                     </p>
                   </div>
@@ -509,6 +691,94 @@ export const PublicCardPage: React.FC = () => {
           </div>
         )}
 
+        {/* COMPACT WARM ESPRESSO LIVE ORDER TRACKER BANNER (right under Loyalty Card) */}
+        <AnimatePresence>
+          {activeOrders.length > 0 && (
+            <motion.section
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, height: 0 }}
+              className="mt-3.5 space-y-2.5"
+            >
+              {activeOrders.map((ord) => {
+                const step =
+                  ord.status === 'ready'
+                    ? 3
+                    : ord.status === 'preparing'
+                    ? 2
+                    : 1;
+                const isReady = ord.status === 'ready';
+
+                return (
+                  <div
+                    key={ord.id}
+                    className={`relative overflow-hidden rounded-[22px] p-4 text-oat shadow-wallet ${
+                      isReady
+                        ? 'bg-sage border border-oat/25'
+                        : 'bg-espresso border border-oat/10'
+                    }`}
+                  >
+                    <div className="grain-overlay pointer-events-none absolute inset-0" />
+                    <div className="relative z-10">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-oat/15 text-oat text-[10.5px] font-num font-extrabold">
+                            <Clock className="w-3 h-3 text-caramel" />
+                            {ord.order_number || ord.invoice_number}
+                          </span>
+                          <span className="text-xs font-extrabold text-oat">
+                            {isReady
+                              ? 'طلبك جاهز للاستلام ✨'
+                              : step === 2
+                              ? 'الباريستا بيحضّره ☕'
+                              : 'تم إرسال الطلب'}
+                          </span>
+                        </div>
+                        <span className="text-xs font-extrabold font-num text-caramel">
+                          {ord.total.toFixed(2)} ج.م
+                        </span>
+                      </div>
+
+                      {/* Animated 3-Step Timeline */}
+                      <div className="mt-3 grid grid-cols-3 gap-2">
+                        {[
+                          { idx: 1, label: 'تم إرسال الطلب' },
+                          { idx: 2, label: 'الباريستا بيحضّره ☕' },
+                          { idx: 3, label: 'طلبك جاهز للاستلام ✨' },
+                        ].map((s) => (
+                          <div key={s.idx} className="space-y-1.5">
+                            <div className="h-1.5 rounded-full bg-oat/15 overflow-hidden">
+                              <motion.div
+                                initial={{ width: 0 }}
+                                animate={{ width: step >= s.idx ? '100%' : '0%' }}
+                                transition={{ duration: 0.4 }}
+                                className={`h-full rounded-full ${
+                                  isReady ? 'bg-oat' : 'bg-caramel'
+                                }`}
+                              />
+                            </div>
+                            <span
+                              className={`block text-[9.5px] font-bold text-center leading-tight ${
+                                step >= s.idx ? 'text-oat' : 'text-oat/45'
+                              }`}
+                            >
+                              {s.label}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <p className="mt-2.5 text-[11px] text-oat/75 truncate">
+                        {ord.items.map((i) => `${i.quantity}× ${i.name}`).join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </motion.section>
+          )}
+        </AnimatePresence>
+
         {/* 3. ACTIVE OFFERS SECTION */}
         {activeOffers.length > 0 && (
           <section id="offers" className="mt-6 scroll-mt-4">
@@ -561,18 +831,17 @@ export const PublicCardPage: React.FC = () => {
           </section>
         )}
 
-        {/* 4. INTERACTIVE CAFÉ MENU */}
+        {/* 4. INTERACTIVE CAFÉ MENU (With Direct Self-Ordering!) */}
         <section className="mt-6">
           <div className="mb-3.5">
             <span className="text-[11px] font-bold text-caramel">
-              المنيو التفاعلي
+              المنيو التفاعلي والطلب المسبق
             </span>
             <h2 className="text-lg font-extrabold text-espresso">
-              اكتشف مشروباتنا وحدّد مفضلتك ❤️
+              اطلب قهوتك للباريستا مباشرة ☕
             </h2>
           </div>
 
-          {/* Category Filter Pills */}
           {activeCategories.length > 0 && (
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2">
               <button
@@ -619,7 +888,6 @@ export const PublicCardPage: React.FC = () => {
             </div>
           )}
 
-          {/* Menu Items Cards */}
           {filteredMenu.length === 0 ? (
             <div className="mt-3 rounded-[22px] bg-white p-10 card-hairline text-center">
               <Coffee className="w-8 h-8 text-walnut/40 mx-auto mb-2" />
@@ -707,7 +975,6 @@ export const PublicCardPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Persistent ❤️ Favorite Toggle + Customization Preview */}
                     <div className="mt-3 pt-2.5 border-t border-espresso/[0.06] flex items-center justify-between gap-2">
                       <button
                         type="button"
@@ -737,9 +1004,9 @@ export const PublicCardPage: React.FC = () => {
                             : 'bg-linen text-walnut/50 cursor-not-allowed'
                         }`}
                       >
-                        <SlidersHorizontal className="w-3.5 h-3.5 text-caramel" />
+                        <Plus className="w-3.5 h-3.5 text-caramel" />
                         <span>
-                          {item.is_available ? 'معاينة وتخصيص المشروب' : 'غير متوفر'}
+                          {item.is_available ? '+ أضف للطلب' : 'غير متوفر'}
                         </span>
                       </button>
                     </div>
@@ -750,6 +1017,36 @@ export const PublicCardPage: React.FC = () => {
           )}
         </section>
       </div>
+
+      {/* FLOATING SELF-ORDER CART BAR */}
+      <AnimatePresence>
+        {totalCartItems > 0 && (
+          <motion.div
+            initial={{ y: 80, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 80, opacity: 0 }}
+            className="fixed bottom-4 inset-x-0 z-40 flex justify-center px-4 pointer-events-none"
+          >
+            <button
+              type="button"
+              onClick={() => setCartDrawerOpen(true)}
+              className="pointer-events-auto w-full max-w-[448px] py-3.5 px-4 rounded-2xl bg-espresso text-oat shadow-float border border-oat/15 flex items-center justify-between gap-3 hover:bg-espresso-light transition"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-xl bg-caramel text-oat font-num font-extrabold text-xs flex items-center justify-center">
+                  {totalCartItems}
+                </span>
+                <span className="text-xs sm:text-sm font-extrabold">
+                  مراجعة وإرسال الطلب للباريستا
+                </span>
+              </div>
+              <span className="text-xs font-num font-extrabold text-caramel">
+                ~{totalCartEstimate.toFixed(0)} ج.م
+              </span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* BARISTA QR SCAN MODAL */}
       <AnimatePresence>
@@ -812,7 +1109,7 @@ export const PublicCardPage: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* DRINK CUSTOMIZATION PREVIEW DRAWER */}
+      {/* DRINK CUSTOMIZATION & ADD-TO-CART DRAWER */}
       <AnimatePresence>
         {previewItem && (
           <motion.div
@@ -828,21 +1125,16 @@ export const PublicCardPage: React.FC = () => {
               exit={{ y: '100%' }}
               transition={{ type: 'spring', stiffness: 320, damping: 32 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-t-[24px] sm:rounded-[24px] bg-oat p-5 sm:p-6 max-h-[88vh] overflow-y-auto card-hairline shadow-2xl"
+              className="w-full max-w-md rounded-t-[24px] sm:rounded-[24px] bg-oat p-5 sm:p-6 max-h-[88vh] overflow-y-auto card-hairline shadow-2xl space-y-4"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <span className="text-[11px] font-bold text-caramel">
-                    معاينة تخصيص الطلب
+                    تخصيص وإضافة إلى طلبك
                   </span>
                   <h3 className="text-xl font-extrabold text-espresso mt-0.5">
                     {previewItem.name}
                   </h3>
-                  {previewItem.description && (
-                    <p className="text-xs text-walnut mt-1 leading-relaxed">
-                      {previewItem.description}
-                    </p>
-                  )}
                 </div>
                 <button
                   type="button"
@@ -853,9 +1145,8 @@ export const PublicCardPage: React.FC = () => {
                 </button>
               </div>
 
-              {/* Sizes if provided by API */}
               {previewItem.sizes && previewItem.sizes.length > 0 && (
-                <div className="mt-4">
+                <div>
                   <label className="block text-xs font-bold text-espresso mb-2">
                     الحجم
                   </label>
@@ -865,20 +1156,18 @@ export const PublicCardPage: React.FC = () => {
                         key={sz.id}
                         type="button"
                         onClick={() => setSelectedSizeIdx(idx)}
-                        className={`p-3 rounded-xl text-xs font-bold card-hairline text-right ${
+                        className={`p-3 rounded-xl text-xs font-bold card-hairline text-right flex items-center justify-between ${
                           selectedSizeIdx === idx
                             ? 'bg-espresso text-oat'
                             : 'bg-white text-espresso'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span>{sz.label}</span>
-                          {sz.price_delta > 0 && (
-                            <span className="font-num text-[11px] text-caramel">
-                              +{sz.price_delta}
-                            </span>
-                          )}
-                        </div>
+                        <span>{sz.label}</span>
+                        {sz.price_delta > 0 && (
+                          <span className="font-num text-[11px] text-caramel">
+                            +{sz.price_delta}
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -887,7 +1176,7 @@ export const PublicCardPage: React.FC = () => {
 
               {previewItem.is_drink && (
                 <>
-                  <div className="mt-4">
+                  <div>
                     <label className="block text-xs font-bold text-espresso mb-2">
                       نوع اللبن
                     </label>
@@ -914,7 +1203,7 @@ export const PublicCardPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="mt-4">
+                  <div>
                     <label className="block text-xs font-bold text-espresso mb-2">
                       مستوى السكر
                     </label>
@@ -936,51 +1225,371 @@ export const PublicCardPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="mt-4">
-                    <button
-                      type="button"
-                      onClick={() => setExtraShot((v) => !v)}
-                      className={`w-full p-3.5 rounded-2xl card-hairline flex items-center justify-between ${
-                        extraShot
-                          ? 'bg-sage-soft border-sage/40 text-espresso'
-                          : 'bg-white text-espresso'
+                  <button
+                    type="button"
+                    onClick={() => setExtraShot((v) => !v)}
+                    className={`w-full p-3.5 rounded-2xl card-hairline flex items-center justify-between ${
+                      extraShot
+                        ? 'bg-sage-soft border-sage/40 text-espresso'
+                        : 'bg-white text-espresso'
+                    }`}
+                  >
+                    <span className="text-xs font-bold">
+                      إضافة إكسترا شوت إسبريسو (+25 ج.م)
+                    </span>
+                    <div
+                      className={`w-5 h-5 rounded-lg flex items-center justify-center ${
+                        extraShot ? 'bg-sage text-oat' : 'border border-walnut/30'
                       }`}
                     >
-                      <span className="text-xs font-bold">
-                        إضافة إكسترا شوت إسبريسو (+25 ج.م)
-                      </span>
-                      <div
-                        className={`w-5 h-5 rounded-lg flex items-center justify-center ${
-                          extraShot ? 'bg-sage text-oat' : 'border border-walnut/30'
-                        }`}
-                      >
-                        {extraShot && <Check className="w-3.5 h-3.5" />}
-                      </div>
-                    </button>
-                  </div>
+                      {extraShot && <Check className="w-3.5 h-3.5" />}
+                    </div>
+                  </button>
                 </>
               )}
 
-              <div className="mt-5 p-4 rounded-2xl bg-espresso text-oat flex items-center justify-between">
+              <div>
+                <label className="block text-xs font-bold text-espresso mb-1">
+                  ملاحظة للباريستا (اختياري)
+                </label>
+                <input
+                  type="text"
+                  value={itemNotes}
+                  onChange={(e) => setItemNotes(e.target.value)}
+                  placeholder="مثال: ثلج أقل أو بدون كريمة"
+                  className="w-full rounded-xl bg-white px-3.5 py-2.5 text-xs text-espresso card-hairline"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddPreviewToCart}
+                className="w-full py-3.5 px-5 rounded-2xl bg-espresso hover:bg-espresso-light text-oat text-xs font-extrabold flex items-center justify-between transition shadow-md"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4 text-caramel" />
+                  إضافة إلى سلة الطلب
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-caramel text-oat font-num">
+                  {computePreviewPrice(previewItem)} ج.م
+                </span>
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* SUBMIT CLIENT ORDER DRAWER */}
+      <AnimatePresence>
+        {cartDrawerOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setCartDrawerOpen(false)}
+            className="fixed inset-0 z-50 bg-espresso/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <motion.div
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-t-[24px] sm:rounded-[24px] bg-oat p-5 sm:p-6 max-h-[90vh] overflow-y-auto card-hairline shadow-2xl"
+            >
+              <div className="flex items-center justify-between mb-4">
                 <div>
-                  <span className="text-[11px] text-oat/70 block">
-                    الإجمالي التقديري عند الطلب
-                  </span>
-                  <span className="text-lg font-extrabold font-num">
-                    {computePreviewPrice(previewItem)} ج.م
-                  </span>
+                  <h3 className="text-base font-extrabold text-espresso">
+                    تأكيد وإرسال الطلب للباريستا
+                  </h3>
+                  <p className="text-[11px] text-walnut">
+                    الدفع وإضافة الختم عند الاستلام على الكاشير
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPreviewItem(null);
-                    setQrModalOpen(true);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-caramel hover:bg-caramel-dark text-oat text-xs font-extrabold transition"
+                  onClick={() => setCartDrawerOpen(false)}
+                  className="w-8 h-8 rounded-full bg-linen text-walnut flex items-center justify-center"
                 >
-                  إظهار الـ QR للباريستا
+                  <X className="w-4 h-4" />
                 </button>
               </div>
+
+              {/* Cart Lines */}
+              <div className="space-y-2 mb-4">
+                {cart.map((line) => (
+                  <div
+                    key={line.key}
+                    className="p-3 rounded-2xl bg-white card-hairline flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-espresso truncate">
+                        {line.item.name}
+                      </p>
+                      <p className="text-[10.5px] text-walnut font-num">
+                        {line.unitPriceEstimate} ج.م × {line.quantity}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => updateCartQty(line.key, -1)}
+                        className="w-7 h-7 rounded-lg bg-oat flex items-center justify-center text-espresso"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="w-4 text-center text-xs font-bold font-num">
+                        {line.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateCartQty(line.key, 1)}
+                        className="w-7 h-7 rounded-lg bg-oat flex items-center justify-center text-espresso"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateCartQty(line.key, -line.quantity)}
+                        className="p-1.5 text-[#B4533C]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={handleSubmitClientOrder} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-espresso mb-1.5">
+                    نوع الطلب
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { id: 'takeaway', label: 'تيك أواي' },
+                        { id: 'hall', label: 'صالة' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setOrderType(opt.id)}
+                        className={`py-2.5 px-3 rounded-xl text-xs font-extrabold card-hairline transition ${
+                          orderType === opt.id
+                            ? 'bg-espresso text-oat shadow-sm'
+                            : 'bg-white text-walnut hover:text-espresso'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-espresso mb-1.5">
+                    طريقة الدفع
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'cash', label: 'كاش', icon: Banknote },
+                        { id: 'instapay', label: 'إنستاباي', icon: Smartphone },
+                        { id: 'wallet', label: 'محفظة', icon: Wallet },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = paymentMethod === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setPaymentMethod(opt.id);
+                            if (opt.id === 'cash') {
+                              setPaymentScreenshot(null);
+                              setPaymentPreviewUrl(null);
+                            }
+                          }}
+                          className={`py-2.5 px-2 rounded-xl text-xs font-extrabold card-hairline flex flex-col items-center gap-1 transition ${
+                            active
+                              ? 'bg-espresso text-oat shadow-sm'
+                              : 'bg-white text-walnut hover:text-espresso'
+                          }`}
+                        >
+                          <Icon
+                            className={`w-4 h-4 ${
+                              active ? 'text-caramel' : 'text-walnut'
+                            }`}
+                          />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Online Payment Transfer Details + Required Screenshot Upload */}
+                {(paymentMethod === 'instapay' || paymentMethod === 'wallet') && (
+                  <div className="rounded-2xl bg-linen/80 p-3.5 card-hairline space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[10.5px] font-bold text-caramel block">
+                          {paymentMethod === 'instapay'
+                            ? 'حساب إنستاباي الكافيه (InstaPay)'
+                            : 'رقم المحفظة الإلكترونية (Vodafone / Orange / Etisalat)'}
+                        </span>
+                        <p
+                          dir="ltr"
+                          className="text-xs font-num font-extrabold text-espresso text-right mt-0.5 truncate"
+                        >
+                          {paymentMethod === 'instapay'
+                            ? cafe.instapay_handle || 'qaf.coffee@instapay'
+                            : cafe.wallet_number || '01004829130'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyTransferAccount(
+                            paymentMethod === 'instapay'
+                              ? cafe.instapay_handle || 'qaf.coffee@instapay'
+                              : cafe.wallet_number || '01004829130'
+                          )
+                        }
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white text-espresso text-[11px] font-bold card-hairline hover:bg-oat transition"
+                      >
+                        <Copy className="w-3 h-3 text-caramel" />
+                        <span>نسخ</span>
+                      </button>
+                    </div>
+
+                    {/* Screenshot File Picker */}
+                    <div>
+                      <label className="block text-[11px] font-bold text-espresso mb-1.5">
+                        أرفق سكرين شوت إيصال التحويل *
+                      </label>
+
+                      {paymentPreviewUrl ? (
+                        <div className="relative rounded-2xl overflow-hidden bg-white card-hairline p-2 flex items-center gap-3">
+                          <img
+                            src={paymentPreviewUrl}
+                            alt="معاينة إيصال التحويل"
+                            className="w-16 h-16 rounded-xl object-cover shrink-0 border border-espresso/10"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-sage truncate">
+                              تم إرفاق إيصال التحويل ✓
+                            </p>
+                            <p className="text-[10.5px] text-walnut truncate mt-0.5">
+                              {paymentScreenshot?.name}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPaymentScreenshot(null);
+                              setPaymentPreviewUrl(null);
+                            }}
+                            className="p-1.5 rounded-lg bg-[#FCEFE9] text-[#B4533C] shrink-0"
+                            title="حذف الصورة"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <label className="flex items-center justify-center gap-2.5 p-3.5 rounded-2xl bg-white border border-dashed border-caramel/50 hover:bg-oat cursor-pointer transition">
+                          <ImagePlus className="w-5 h-5 text-caramel shrink-0" />
+                          <span className="text-xs font-bold text-espresso">
+                            اضغط لاختيار صورة السكرين شوت من هاتفك
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleScreenshotChange}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-espresso mb-1">
+                    ملاحظة للباريستا أو وقت الوصول (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    value={pickupNote}
+                    onChange={(e) => setPickupNote(e.target.value)}
+                    placeholder="مثال: وصول خلال 10 دقائق"
+                    className="w-full rounded-xl bg-white px-3.5 py-2.5 text-xs text-espresso card-hairline"
+                  />
+                </div>
+
+                {/* Live Price & Conditional Tax Summary */}
+                <div className="rounded-2xl bg-white p-3.5 card-hairline space-y-1.5 text-xs">
+                  <div className="flex justify-between text-walnut">
+                    <span>المجموع الفرعي</span>
+                    <span className="font-num font-bold">
+                      {totalCartEstimate.toFixed(2)} ج.م
+                    </span>
+                  </div>
+                  {cafe.tax_enabled && (cafe.tax_rate || 0) > 0 && (
+                    <div className="flex justify-between text-walnut">
+                      <span>الضريبة ({cafe.tax_rate}%)</span>
+                      <span className="font-num font-bold">
+                        {(totalCartEstimate * ((cafe.tax_rate || 0) / 100)).toFixed(2)} ج.م
+                      </span>
+                    </div>
+                  )}
+                  <div className="pt-1.5 border-t border-espresso/10 flex justify-between font-extrabold text-espresso">
+                    <span>الإجمالي التقديري</span>
+                    <span className="font-num text-caramel">
+                      {(
+                        totalCartEstimate +
+                        (cafe.tax_enabled
+                          ? totalCartEstimate * ((cafe.tax_rate || 0) / 100)
+                          : 0)
+                      ).toFixed(2)}{' '}
+                      ج.م
+                    </span>
+                  </div>
+                </div>
+
+                {freeUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() => setRedeemFree((v) => !v)}
+                    className={`w-full p-3.5 rounded-2xl card-hairline flex items-center justify-between text-xs font-extrabold transition ${
+                      redeemFree
+                        ? 'bg-sage text-oat shadow-md ring-2 ring-[#E9B97A]/55'
+                        : 'bg-[#FDF6E9] text-espresso border-caramel/35 hover:bg-sage-soft'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Gift className={`w-4 h-4 ${redeemFree ? 'text-oat' : 'text-caramel'}`} />
+                      <span>استخدم مشروبك الـ {stampsTarget + 1} المجاني في هذا الطلب 🎁</span>
+                    </span>
+                    <span className="shrink-0 mr-2">{redeemFree ? 'مفعّل ✓' : 'تفعيل'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submittingOrder || cart.length === 0}
+                  className="w-full py-3.5 px-5 rounded-2xl bg-caramel hover:bg-caramel-dark disabled:opacity-50 text-oat text-xs font-extrabold flex items-center justify-center gap-2 shadow-md transition"
+                >
+                  {submittingOrder ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>إرسال الطلب للباريستا</span>
+                </button>
+              </form>
             </motion.div>
           </motion.div>
         )}

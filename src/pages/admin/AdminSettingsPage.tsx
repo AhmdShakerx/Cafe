@@ -403,6 +403,63 @@ export const AdminSettingsPage: React.FC = () => {
               />
             </div>
 
+            {/* Toggleable Tax Configuration */}
+            <div className="p-4 rounded-2xl bg-oat/90 card-hairline space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-xs font-extrabold text-espresso block">
+                    تفعيل الضريبة على الفواتير (VAT)
+                  </span>
+                  <span className="text-[11px] text-walnut">
+                    عند الإيقاف، تكون الضريبة 0 ج.م ولا يظهر سطر الضريبة في الفاتورة أو سلة العميل.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.tax_enabled}
+                  onClick={() =>
+                    setSettings({
+                      ...settings,
+                      tax_enabled: !settings.tax_enabled,
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    settings.tax_enabled ? 'bg-sage' : 'bg-espresso/20'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      settings.tax_enabled ? '-translate-x-6' : '-translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {settings.tax_enabled && (
+                <div className="pt-1">
+                  <label className="block text-[11px] font-bold text-walnut mb-1">
+                    نسبة الضريبة (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step="0.5"
+                    dir="ltr"
+                    value={settings.tax_rate}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        tax_rate: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full sm:w-40 rounded-xl bg-white px-3.5 py-2 text-xs font-num font-bold text-espresso card-hairline text-left"
+                  />
+                </div>
+              )}
+            </div>
+
             {/* Google Wallet Configuration Section */}
             <div className="p-4 rounded-2xl bg-linen/70 card-hairline space-y-3">
               <div className="flex items-center justify-between">

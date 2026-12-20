@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   QrCode,
+  Receipt,
   ScanLine,
   Sliders,
 } from 'lucide-react';
@@ -19,6 +20,12 @@ const ADMIN_TABS = [
     end: true,
     label: 'نظرة عامة',
     icon: LayoutDashboard,
+  },
+  {
+    to: '/admin/sales',
+    end: false,
+    label: 'المبيعات و Z-Report',
+    icon: Receipt,
   },
   {
     to: '/admin/customers',

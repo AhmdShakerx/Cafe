@@ -204,6 +204,8 @@ export function normalizeSettings(raw: AnyRecord): CafeSettings {
     google_wallet_enabled: Boolean(raw?.google_wallet_enabled ?? false),
     google_wallet_issuer_id: raw?.google_wallet_issuer_id ?? '',
     google_wallet_class_id: raw?.google_wallet_class_id ?? '',
+    tax_enabled: Boolean(raw?.tax_enabled ?? false),
+    tax_rate: Number(raw?.tax_rate ?? 14),
   };
 }
 
@@ -268,6 +270,10 @@ export function normalizePublicCardPayload(raw: AnyRecord): PublicCardPayload {
         cafeObj?.google_wallet_enabled !== undefined
           ? Boolean(cafeObj.google_wallet_enabled)
           : true,
+      tax_enabled: Boolean(cafeObj?.tax_enabled ?? false),
+      tax_rate: Number(cafeObj?.tax_rate ?? 14),
+      instapay_handle: cafeObj?.instapay_handle ?? 'qaf.coffee@instapay',
+      wallet_number: cafeObj?.wallet_number ?? '01004829130',
     },
     categories: extractArray<AnyRecord>(raw?.categories).map(normalizeCategory),
     menu_items: extractArray<AnyRecord>(raw?.menu_items ?? raw?.menu ?? raw?.items).map(

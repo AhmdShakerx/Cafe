@@ -8,7 +8,9 @@ import { AuthUser } from '../types';
  * - http://localhost:8000/api/v1
  * normalizes consistently to `/api/v1`.
  */
-const rawBaseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || 'http://localhost:8000/api/v1';
+const rawBaseUrl =
+  (import.meta.env.VITE_API_URL as string | undefined)?.trim() ||
+  'https://cafe.danadp.com/api/v1';
 
 function normalizeApiBaseUrl(url: string): string {
   const trimmed = url.replace(/\/+$/, '');
