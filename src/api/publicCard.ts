@@ -59,16 +59,31 @@ export async function togglePublicCardFavorite(
   return unwrapResource(res.data) ?? {};
 }
 
-export async function requestGoogleWalletPassUrl(cardCode: string): Promise<string> {
+export async function requestGoogleWalletPassUrl(cardCode: string): Promise<{
+  configured: boolean;
+  save_url?: string;
+  message?: string;
+}> {
   const cleanCode = encodeURIComponent(cardCode.trim());
   try {
     const res = await apiClient.post(`/cards/${cleanCode}/google-wallet`);
-    const data = unwrapResource<Record<string, any>>(res.data);
-    return String(data?.save_url ?? data?.url ?? data?.google_wallet_url ?? '');
-  } catch {
-    const res = await apiClient.get(`/cards/${cleanCode}/google-wallet`);
-    const data = unwrapResource<Record<string, any>>(res.data);
-    return String(data?.save_url ?? data?.url ?? data?.google_wallet_url ?? '');
+    const data = unwrapResource<Record<string, any>>(res.data) ?? {};
+    const saveUrl = String(data?.save_url ?? data?.url ?? data?.google_wallet_url ?? '');
+    return {
+      configured: data?.configured !== false && Boolean(saveUrl),
+      save_url: saveUrl || undefined,
+      message: data?.message,
+    };
+  } catch (err: any) {
+    if (err?.response?.status === 503) {
+      return {
+        configured: false,
+        message:
+          err.response?.data?.message ||
+          'بطاقة Google Wallet قيد التجهيز حالياً. يمكنك استخدام رمز الـ QR المباشر.',
+      };
+    }
+    throw err;
   }
 }
 

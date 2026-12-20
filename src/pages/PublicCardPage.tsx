@@ -159,26 +159,27 @@ export const PublicCardPage: React.FC = () => {
   const handleGoogleWalletClick = async () => {
     if (!data) return;
     if (data.card.google_wallet_url) {
-      window.open(data.card.google_wallet_url, '_blank', 'noopener,noreferrer');
+      window.location.href = data.card.google_wallet_url;
       return;
     }
 
     setWalletLoading(true);
     try {
-      const saveUrl = await requestGoogleWalletPassUrl(data.card.card_code);
-      if (saveUrl) {
-        window.open(saveUrl, '_blank', 'noopener,noreferrer');
+      const res = await requestGoogleWalletPassUrl(data.card.card_code);
+      if (res.configured && res.save_url) {
+        window.location.href = res.save_url;
       } else {
         showToast(
-          'رابط Google Wallet غير مفعّل بعد في إعدادات الخادم',
-          undefined,
-          'error'
+          'بطاقة Google Wallet غير متاحة مؤقتاً',
+          res.message ||
+            'يمكنك استخدام رمز الـ QR المباشر على الكارت لدى الباريستا.',
+          'info'
         );
       }
     } catch (err) {
       showToast(
-        'تعذّر إنشاء بطاقة المحفظة',
-        extractApiError(err, 'جرّب مرة أخرى بعد لحظات.'),
+        'تعذّر تجهيز بطاقة Google Wallet',
+        extractApiError(err, 'جرّب مرة أخرى بعد لحظات أو استخدم رمز الـ QR.'),
         'error'
       );
     } finally {
@@ -686,7 +687,11 @@ export const PublicCardPage: React.FC = () => {
               ) : (
                 <GoogleWalletBadgeIcon className="w-5 h-4 shrink-0" />
               )}
-              <span>إضافة الكارت إلى Google Wallet</span>
+              <span>
+                {walletLoading
+                  ? 'جاري تجهيز بطاقة Google Wallet...'
+                  : 'إضافة الكارت إلى Google Wallet'}
+              </span>
             </button>
           </div>
         )}
